@@ -282,7 +282,7 @@ def test_cdc_lg_de_un_high_y_cierre_bajo_el_strong_low():
     cdc = tipos(r, "CDC")
     assert len(cdc) == 1 and cdc[0]["dir"] == -1 and cdc[0]["idx"] == 12
     assert r["sesgo"] == "bajista"
-    assert r["trs"][-1]["estado"] == "establecido" and r["tr"]["dir"] == -1
+    assert r["tr"]["estado"] == "establecido" and r["tr"]["dir"] == -1   # el TR que abre el CDC
 
 
 def test_ruptura_del_strong_low_sin_lg_no_es_cdc():
@@ -368,19 +368,104 @@ def test_fila8_un_lg_anterior_al_ultimo_bos_no_sirve_para_el_cdc():
     assert tipos(r, "CDC") == []
 
 
-def test_fila9_el_tr_cerrado_por_un_cdc_queda_establecido_y_guarda_su_vela_de_fin():
+def test_fila9_el_tr_establecido_es_el_que_abre_el_cdc_no_el_que_cierra():
     r = smc.detectar(velas(CON_CDC), "M15", CFG)
+    cerrado, nuevo = r["trs"][-1], r["tr"]
+    assert (cerrado["estado"], cerrado["idx_fin"], cerrado["cerrado_por"]) == ("en_formacion", 12, "CDC")
+    assert (nuevo["estado"], nuevo["dir"], nuevo["idx_bos"], nuevo["idx_fin"]) == ("establecido", -1, 12, None)
+    assert (nuevo["bajo"], nuevo["alto"]) == (18.0, 51.0)      # del strong point al extremo de la ruptura
+    assert r["tr_trabajo"] is nuevo and r["tr_formacion"] is None
+
+
+# strong low 5000 (idx3), BOS en idx5, HL interno 5100 (idx8) y BOS hasta 5300 (idx10)
+CASO_FILA10 = [
+    (5120, 5130, 5110, 5120), (5120, 5150, 5115, 5140), (5140, 5142, 5060, 5070), (5070, 5072, 5000, 5010),
+    (5010, 5100, 5008, 5095), (5095, 5200, 5090, 5190), (5190, 5210, 5180, 5185), (5185, 5187, 5130, 5140),
+    (5140, 5145, 5100, 5110), (5110, 5180, 5108, 5175), (5175, 5300, 5170, 5290),
+]
+
+
+def test_filas9_y_10_un_bos_no_reancla_el_tr():
+    r = smc.detectar(velas(CASO_FILA10), "M15", CFG)
+    assert [(e["tipo"], e["dir"], e["idx"]) for e in r["eventos"] if e["tipo"] != "LG"] == [
+        ("BOS", 1, 5), ("BOS", 1, 10)]
+    assert r["trs"] == [] and (r["tr"]["idx_ancla"], r["tr"]["idx_bos"]) == (3, 5)
+    assert (r["tr"]["bajo"], r["tr"]["alto"]) == (5000.0, 5300.0)
+    z = next(z for z in r["zonas"] if z["idx_creacion"] == 10 and z["tipo"] == "Extremo")
+    # strong point (último tramo) y ancla del TR (origen de la tendencia) son distintos
+    assert z["precio_fuerte"] == 5100.0 and r["tr"]["ancla"] == 5000.0
+    assert (z["bajo"], z["alto"]) == (5100.0, 5145.0)
+    assert z["tr_nac"] == {"bajo": 5000.0, "alto": 5300.0}                    # no 5100-5300
+    assert z["pos_tr"] == pytest.approx((5122.5 - 5000) / 300 * 100) and z["etiqueta_pd"] == "descuento"
+
+
+def test_filas9_y_10_el_caso_en_venta_es_el_espejo():
+    r = smc.detectar(espejo(velas(CASO_FILA10), 10000.0), "M15", CFG)
+    z = next(z for z in r["zonas"] if z["idx_creacion"] == 10 and z["tipo"] == "Extremo")
+    assert z["tr_nac"] == {"bajo": 4700.0, "alto": 5000.0} and z["etiqueta_pd"] == "premium"
+
+
+def test_fila9_un_bos_contrario_que_no_pierde_el_ancla_no_cierra_el_tr():
+    r = smc.detectar(velas(LG_ANTES_DEL_BOS), "M15", CFG)       # idx13: BOS bajista, cierre 31 > 22
+    assert r["sesgo"] == "bajista" and r["trs"] == []
+    assert (r["tr"]["dir"], r["tr"]["bajo"], r["tr"]["alto"], r["tr"]["idx_bos"]) == (1, 22.0, 55.0, 8)
+    z = next(z for z in r["zonas"] if z["idx_creacion"] == 13)
+    assert z["tr_nac"] == {"bajo": 22.0, "alto": 55.0}          # zona de BOS: el TR vigente
+
+
+@pytest.mark.parametrize("lista,fin", [(SIN_LG, 12),                                     # con BOS en esa vela
+                                       (LG_ANTES_DEL_BOS + [(31, 31.5, 18, 19)], 14)])   # sin BOS ni CDC
+def test_fila9_cerrar_mas_alla_del_ancla_cierra_el_tr_y_empieza_el_contrario(lista, fin):
+    r = smc.detectar(velas(lista), "M15", CFG)
+    cerrado, nuevo = r["trs"][-1], r["tr"]
+    assert (cerrado["dir"], cerrado["idx_fin"], cerrado["cerrado_por"]) == (1, fin, "ancla")
+    assert (nuevo["dir"], nuevo["estado"], nuevo["idx_bos"]) == (-1, "en_formacion", fin)
+    assert (nuevo["bajo"], nuevo["alto"]) == (18.0, max(v[1] for v in lista))   # desde el máximo revertido
+    assert r["tr_trabajo"] is None                              # sin CDC no hay TR establecido
+
+
+# CDC bajista en idx12 (TR 18-51, establecido) -> nuevo mínimo -> retroceso -> idx15 cierra sobre el ancla 51 sin CDC
+EXTIENDE = CON_CDC + [(19, 19.5, 12, 15)]
+RETROCEDE = EXTIENDE + [(15, 40, 14.9, 39)]
+PIERDE_ANCLA = RETROCEDE + [(39, 55, 38.9, 54)]
+# LG del máximo 55 y cierre bajo el strong low 12: CDC bajista en idx18
+NUEVO_CDC = PIERDE_ANCLA + [(54, 54.5, 50, 51), (51, 57, 50, 52), (52, 52.5, 5, 6)]
+
+
+def test_fila9_el_tr_de_trabajo_sigue_al_precio_en_vivo():
+    for lista, bajo in ((CON_CDC, 18.0), (EXTIENDE, 12.0), (RETROCEDE, 12.0)):
+        tw = smc.detectar(velas(lista), "M15", CFG)["tr_trabajo"]
+        assert (tw["idx_bos"], tw["ancla"], tw["bajo"], tw["alto"], tw["idx_fin"]) == (12, 51.0, bajo, 51.0, None)
+    assert (tw["bajo"] + tw["alto"]) / 2 == 31.5                    # el 50 % también se mueve
+
+
+def test_fila9_al_perder_el_ancla_el_tr_termina_en_esa_vela_y_no_hay_tr_de_trabajo_hasta_otro_cdc():
+    r = smc.detectar(velas(PIERDE_ANCLA), "M15", CFG)
+    assert r["eventos"][-1]["tipo"] == "BOS"                        # sin LG previo: no es CDC
+    cerrado = r["trs"][-1]
+    assert (cerrado["estado"], cerrado["idx_fin"], cerrado["cerrado_por"]) == ("establecido", 15, "ancla")
+    assert (cerrado["bajo"], cerrado["alto"]) == (12.0, 51.0)       # congelado: la vela de cierre no lo estira
+    assert r["tr_trabajo"] is None and r["tr_formacion"]["estado"] == "en_formacion"
+    assert (r["tr"]["dir"], r["tr"]["ancla"], r["tr"]["alto"]) == (1, 12.0, 55.0)
+    assert smc.detectar(velas(PIERDE_ANCLA + [(54, 54.5, 50, 51)]), "M15", CFG)["tr_trabajo"] is None
+    r = smc.detectar(velas(NUEVO_CDC), "M15", CFG)
+    assert r["eventos"][-1]["tipo"] == "CDC"
+    assert (r["tr_trabajo"]["idx_bos"], r["tr_trabajo"]["ancla"], r["tr_trabajo"]["bajo"]) == (18, 57.0, 5.0)
+
+
+def test_fila9_el_tr_de_un_cdc_va_del_origen_del_movimiento_a_la_vela_de_ruptura():
+    """Ejemplo 5000-5215: CON_CDC reflejado y escalado (CDC alcista)."""
+    m = 215 / 33
+    df = velas(CON_CDC) * m
+    k = 5000 + 51 * m
+    df = pd.DataFrame({"open": k - df["open"], "high": k - df["low"], "low": k - df["high"],
+                       "close": k - df["close"]}, index=df.index)
+    r = smc.detectar(df, "M15", CFG)
+    assert (r["eventos"][-1]["tipo"], r["eventos"][-1]["dir"]) == ("CDC", 1)
     tw = r["tr_trabajo"]
-    assert (tw["estado"], tw["idx_bos"], tw["idx_fin"], tw["cerrado_por"]) == ("establecido", 8, 12, "CDC")
-    assert r["tr"]["idx_fin"] is None and r["tr"]["cerrado_por"] is None        # el vigente sigue abierto
-    assert (r["tr"]["bajo"], r["tr"]["alto"]) == (18.0, 51.0)    # del strong point al extremo de la ruptura
-
-
-def test_fila9_un_tr_cerrado_por_bos_no_queda_establecido():
-    r = smc.detectar(velas(LG_ANTES_DEL_BOS), "M15", CFG)
-    assert [(x["idx_fin"], x["cerrado_por"], x["estado"]) for x in r["trs"]] == [
-        (12, "BOS", "en_formacion"), (13, "BOS", "en_formacion")]
-    assert r["tr_trabajo"] is None
+    assert (tw["ancla"], tw["bajo"], tw["alto"]) == pytest.approx((5000.0, 5000.0, 5215.0))
+    assert r["eventos"][-1]["nivel"] == pytest.approx(k - 22 * m)    # el strong roto (5189) no es el ancla
+    assert tw["ancla"] != pytest.approx(r["eventos"][-1]["nivel"])
 
 
 def test_fila9_pasar_el_50_no_termina_el_tr_y_el_retroceso_se_guarda_como_dato():
@@ -414,6 +499,104 @@ def test_fila10_zona_de_cdc_se_mide_contra_el_tr_nuevo():
 def test_fila10_ejemplo_de_la_especificacion():
     pos = smc.posicion_en_tr((5005 + 5025) / 2, {"bajo": 5000.0, "alto": 5215.0})
     assert round(pos) == 7 and smc.clasificar_pd(pos) == "descuento"
+
+
+# ---------------------------------------------------------------------------
+# ESPECIFICACION_SMC.md, Bloque 2a (filas 11-14 y 16-21b)
+# ---------------------------------------------------------------------------
+CFG_RSI = {**CFG, "RSI_VENTANA": 3}
+# La vela de la ruptura (idx3) es a la vez el extremo del tramo: strong point = vela del BOS
+RUPTURA_ES_EXTREMO = [(40, 40.5, 39.5, 40), (40, 45, 39.8, 44), (44, 44.2, 41, 41.5), (41.5, 46, 35, 45.5)]
+
+
+def test_filas11_y_12_siempre_hay_extremo_si_hay_strong_point():
+    r = smc.detectar(velas(RUPTURA_ES_EXTREMO), "M15", CFG)
+    z = r["zonas"][0]
+    assert (z["tipo"], z["idx_ob"], z["idx_creacion"], z["mecha_poi"]) == ("Extremo", 3, 3, True)
+    assert (z["bajo"], z["alto"]) == (35.0, 41.5)                    # la mecha: del extremo al cuerpo
+
+
+def test_fila13_el_decisional_antes_del_50_existe_y_su_profundidad_se_congela_al_terminar_el_impulso():
+    r = smc.detectar(velas(CON_HL_INTERNO), "M15", CFG)
+    por_tipo = {z["tipo"]: z for z in r["zonas"]}
+    assert por_tipo["Extremo"]["prof_pct"] is None
+    assert por_tipo["Decisional"]["prof_pct"] == pytest.approx((50 - 37.75) / (50 - 22) * 100)   # antes del 50 %
+    impulso = CON_HL_INTERNO + [(49.5, 55, 49, 54)]                  # el impulso sigue: nuevo extremo 55
+    final = (55 - 37.75) / (55 - 22) * 100
+    for lista in (impulso, impulso + [(54, 54.5, 52, 52.5), (52.5, 70, 52, 69)]):    # fresca y luego sube más
+        z = next(z for z in smc.detectar(velas(lista), "M15", CFG)["zonas"]
+                 if z["tipo"] == "Decisional" and z["idx_ob"] == 7)
+        assert z["prof_pct"] == pytest.approx(final)
+
+
+def test_fila14_fvg_del_mismo_sentido_cerca_del_ob_suma_a_las_confluencias():
+    z = smc.detectar(velas(BASE_IMPULSO), "M15", CFG)["zonas"][0]    # OB idx4; hueco 30.8-39 en idx6
+    assert z["fvg"] == {"idx": 6, "bajo": 30.8, "alto": 39.0} and "FVG" in z["confluencias"]
+    venta = smc.detectar(espejo(velas(BASE_IMPULSO)), "M15", CFG)["zonas"][0]
+    assert venta["signo"] == -1 and venta["fvg"]["idx"] == 6
+
+
+@pytest.mark.parametrize("extra", [{"FVG_VINCULO_VELAS": 1}, {"FVG_MIN_ATR": 100}])
+def test_fila14_el_fvg_no_filtra_la_zona_existe_aunque_no_cuente(extra):
+    z = smc.detectar(velas(BASE_IMPULSO), "M15", {**CFG, **extra})["zonas"][0]
+    assert z["fvg"] is None and "FVG" not in z["confluencias"]
+    assert z["puntaje"] == smc.detectar(velas(BASE_IMPULSO), "M15", CFG)["zonas"][0]["puntaje"]
+
+
+def test_fila14_fvg_que_se_completa_despues_del_bos_tambien_cuenta():
+    lista = BASE_IMPULSO[:5] + [(22.5, 46, 22.4, 45.5), (45.5, 50, 39, 49)]     # BOS idx5, hueco en idx6
+    z = smc.detectar(velas(lista), "M15", CFG)["zonas"][0]
+    assert (z["idx_ob"], z["idx_creacion"], z["fvg"]["idx"]) == (4, 5, 6)
+
+
+def test_fila16_se_guarda_el_barrido_que_cumple_r1_y_fila18_el_pivote_de_r3():
+    lista = [(40, 40.5, 39.5, 40), (40, 45, 39.8, 44), (44, 44.2, 41, 41.5), (41.5, 41.6, 30, 30.5),
+             (30.5, 36, 30.2, 35), (35, 35.5, 29, 30.5), (30.5, 40, 30.4, 39.5), (39.5, 45.8, 39.0, 45.5)]
+    z = smc.detectar(velas(lista), "M15", CFG)["zonas"][0]
+    assert z["r1_lg"] == {"idx": 5, "idx_nivel": 3, "nivel": 30.0}
+    z, _ = estados(CON_IRL + [(38.5, 38.6, 29, 30)])
+    assert z["r3_pivote"] == {"idx": 10, "precio": 40.0, "tipo": "bajo"}
+    assert z["r1_lg"] is None
+
+
+# Mínimo 30 (idx4) con caída fuerte y mínimo 29 (idx7) con caída suave: precio más bajo, RSI más alto
+DIVERGENCIA = [(50, 50.5, 49.5, 50), (50, 55, 49.8, 54), (54, 54.2, 44, 44.5), (44.5, 44.6, 35, 35.5),
+               (35.5, 35.6, 30, 31), (31, 40, 30.8, 39), (39, 39.2, 33, 33.5), (33.5, 33.6, 29, 32),
+               (32, 50, 31.9, 49.5), (49.5, 57, 49, 56)]
+
+
+@pytest.mark.parametrize("df,signo", [(velas(DIVERGENCIA), 1), (espejo(velas(DIVERGENCIA)), -1)])
+def test_fila21_divergencia_rsi_en_compra_y_venta(df, signo):
+    z = next(z for z in smc.detectar(df, "M15", CFG_RSI)["zonas"] if z["signo"] == signo and z["tipo"] == "Extremo")
+    assert z["div_rsi"] is True and z["div_ref"] == {"idx": 7, "idx_previo": 4}
+    assert "DIV RSI" in z["confluencias"]
+    assert z["rsi_extremo"] is False                     # independiente de la fila 21b
+
+
+def test_fila21_sin_pivote_anterior_o_sin_datos_de_rsi_no_hay_divergencia():
+    assert smc.detectar(velas(BASE_IMPULSO), "M15", CFG_RSI)["zonas"][0]["div_rsi"] is False
+    assert not any(z["div_rsi"] for z in smc.detectar(velas(DIVERGENCIA), "M15", CFG)["zonas"])   # RSI 14: sin datos
+
+
+@pytest.mark.parametrize("df,signo,rsi", [(velas(BASE_IMPULSO), 1, 0.0), (espejo(velas(BASE_IMPULSO)), -1, 100.0)])
+def test_fila21b_rsi_extremo_en_la_vela_del_ob(df, signo, rsi):
+    z = smc.detectar(df, "M15", CFG_RSI)["zonas"][0]
+    assert z["signo"] == signo and z["rsi_ob"] == pytest.approx(rsi) and z["rsi_extremo"] is True
+    assert "RSI" in z["confluencias"] and z["div_rsi"] is False
+
+
+def test_fila21b_umbrales_en_config_y_por_defecto_30_y_70():
+    assert (smc.CONFIG["RSI_VENTANA"], smc.CONFIG["RSI_SOBREVENTA"], smc.CONFIG["RSI_SOBRECOMPRA"]) == (14, 30, 70)
+    z = smc.detectar(velas(BASE_IMPULSO), "M15", {**CFG_RSI, "RSI_SOBREVENTA": -1})["zonas"][0]
+    assert z["rsi_extremo"] is False
+
+
+def test_fila21_rsi_es_el_mismo_calculo_del_codigo_anterior():
+    c = serie_aleatoria(60)["close"]
+    delta = c.diff()
+    sube = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+    baja = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+    np.testing.assert_allclose(smc.rsi_media(c.to_numpy(), 14), (100 - (100 / (1 + sube / baja))).to_numpy())
 
 
 # ---------------------------------------------------------------------------
@@ -470,15 +653,19 @@ def _foto(res, t):
         estaticos = {k: z[k] for k in ("id", "tipo", "dir", "idx_ob", "idx_creacion", "bajo", "alto",
                                        "medio", "cuerpo_bajo", "cuerpo_alto", "entrada", "evento",
                                        "r1", "r2", "mecha_poi", "atr", "idx_fuerte",
-                                       "tr_nac", "pos_tr", "etiqueta_pd")}
-        r3 = z["r3_idx"] if (z["r3_idx"] is not None and z["r3_idx"] <= t) else None
-        zonas.append((estaticos, hist, r3))
+                                       "tr_nac", "pos_tr", "etiqueta_pd", "r1_lg", "rsi_ob", "rsi_extremo",
+                                       "div_rsi", "div_ref")}
+        r3 = (z["r3_idx"], z["r3_pivote"]) if (z["r3_idx"] is not None and z["r3_idx"] <= t) else None
+        fvg = z["fvg"] if (z["fvg"] is not None and z["fvg"]["idx"] <= t) else None
+        prof = z["prof_pct"] if any(e != "en_formacion" for _, e in hist) else None   # congelada al terminar
+        zonas.append((estaticos, hist, r3, fvg, prof))
     todos_tr = res["trs"] + ([res["tr"]] if res["tr"] is not None else [])
     return {
         "zonas": zonas,
         # TR ya cerrados en t: idénticos en todo. TR vigente en t: mismo origen (sus extremos siguen vivos)
         "trs_cerrados": [x for x in res["trs"] if x["idx_fin"] <= t],
-        "trs_origen": [(x["dir"], x["idx_ini"], x["idx_bos"]) for x in todos_tr if x["idx_bos"] <= t],
+        "trs_origen": [(x["dir"], x["idx_ancla"], x["idx_bos"], x["estado"]) for x in todos_tr
+                       if x["idx_bos"] <= t],
         "eventos": [e for e in res["eventos"] if e["idx"] <= t],
         "pivotes": [p for p in res["pivotes"] if p["conocido_en"] <= t],
         "eqs": [e for e in res["eqs"] if e["conocido_en"] <= t],
@@ -492,7 +679,7 @@ CORTES_ANTI_FUTURO = range(120, 900, 7)      # muchos cortes: una mirada corta a
 
 
 AG = {"open": "first", "high": "max", "low": "min", "close": "last"}
-CAMPOS_CAPAS = {"fvg": ("dir", "idx", "idx_ifc", "bajo", "alto", "conocido_en"),
+CAMPOS_CAPAS = {"fvg": ("dir", "idx", "idx_ini", "bajo", "alto", "conocido_en"),
                 "eqhl": ("tipo", "idx1", "idx2", "bajo", "conocido_en"),
                 "inducement": ("tf", "clase", "tipo", "bajo", "t_pivote", "idx_lg", "conocido_en")}
 
@@ -561,6 +748,18 @@ def test_anti_futuro_datos_hasta_t_igual_a_datos_completos():
         assert obtenido.keys() == esperado.keys(), f"albercas difieren en t={t}"
         for nombre, (nivel, barrido) in esperado.items():
             assert obtenido[nombre][0] == pytest.approx(nivel) and obtenido[nombre][1] == barrido, f"{nombre} en t={t}"
+
+
+def test_anti_futuro_marcas_de_zona_y_cierres_de_tr():
+    """Serie que sí produce todas las marcas del Bloque 2a y TR cerrados por CDC y por pérdida del ancla."""
+    df = serie_aleatoria(seed=3)
+    completo = smc.detectar(df, "M15")
+    for campo in ("r1_lg", "r3_pivote", "fvg", "prof_pct", "div_ref"):
+        assert any(z[campo] is not None for z in completo["zonas"]), campo
+    assert any(z["rsi_extremo"] for z in completo["zonas"])
+    assert {x["cerrado_por"] for x in completo["trs"]} == {"CDC", "ancla"}
+    for t in CORTES_ANTI_FUTURO:
+        assert _foto(smc.detectar(df.iloc[:t + 1], "M15"), t) == _foto(completo, t), f"difiere en t={t}"
 
 
 def test_anti_futuro_alterar_el_futuro_no_cambia_el_pasado():

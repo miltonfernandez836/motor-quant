@@ -100,15 +100,15 @@ def test_analizar_marca_contra_sesgo_con_los_sesgos_de_h1_y_h4():
 # ---------------------------------------------------------------------------
 # TR de trabajo (último establecido) vs TR en formación
 # ---------------------------------------------------------------------------
-def test_tr_de_trabajo_es_el_ultimo_establecido_y_el_actual_esta_en_formacion():
+def test_tr_de_trabajo_es_el_ultimo_establecido_y_sin_cdc_el_actual_esta_en_formacion():
     r = smc.detectar(velas(BASE_IMPULSO), "M15", CFG)
     assert r["tr_trabajo"] is None                   # aún ningún CDC: no hay TR establecido
     assert r["tr_formacion"]["dir"] == 1 and r["tr_formacion"]["estado"] == "en_formacion"
 
     r = smc.detectar(velas(CON_CDC), "M15", CFG)
-    tw, tf = r["tr_trabajo"], r["tr_formacion"]
-    assert (tw["dir"], tw["bajo"], tw["alto"], tw["estado"]) == (1, 22.0, 51.0, "establecido")
-    assert tf["dir"] == -1 and tf["estado"] == "en_formacion"
+    tw = r["tr_trabajo"]                             # el que abre el CDC, que además es el vigente
+    assert (tw["dir"], tw["bajo"], tw["alto"], tw["estado"]) == (-1, 18.0, 51.0, "establecido")
+    assert r["tr_formacion"] is None
 
 
 def test_analizar_conserva_la_posicion_de_cada_zona_en_su_propio_tr():

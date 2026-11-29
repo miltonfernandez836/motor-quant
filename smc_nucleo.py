@@ -3,6 +3,12 @@
 Independiente de la red y del gráfico (solo numpy/pandas) para poder reutilizarlo
 en una versión "laboratorio".
 
+STRONG POINT y ANCLA DEL TR son cosas distintas:
+  - strong point ('fuerte'): origen del ÚLTIMO TRAMO; cambia con cada BOS. Ahí nace el OB Extremo y perderlo
+    (con un LG previo) es un CDC.
+  - ancla del TR ('ancla'): origen de la TENDENCIA; un BOS no la mueve. El TR solo se cierra con un CDC o con un
+    cierre más allá de su ancla.
+
 REGLA ANTI-FUTURO: todo se calcula en UN solo recorrido vela a vela (t = 0..N-1).
 En la vela t solo se leen posiciones <= t. Un pivote de ventana n se confirma en
 t = idx + n (nunca antes). Por eso los resultados sobre datos hasta t coinciden con
@@ -26,6 +32,12 @@ CONFIG = {
     "MIN_SEP_OB_ATR": 0.5,    # separación mínima Extremo-Decisional, en ATR
     "R1_VENTANA": 10,         # R1: el LG debe estar dentro de las N velas anteriores al OB (incluida la del OB)
     "ENTRADA": "borde",       # "borde" (borde del OB) o "50" (mitad del OB)
+    # --- Confluencias de una zona (marcas; no filtran ni puntúan) ---
+    "FVG_MIN_ATR": 0.3,       # tamaño mínimo del hueco, en ATR (zonas y capa fvg)
+    "FVG_VINCULO_VELAS": 5,   # el FVG cuenta para la zona si cabe entre la vela del OB y las 5 siguientes
+    "RSI_VENTANA": 14,        # RSI con media simple (el mismo cálculo del código anterior)
+    "RSI_SOBREVENTA": 30,     # compra: RSI <= 30 en la vela del OB  [calibrar]
+    "RSI_SOBRECOMPRA": 70,    # venta:  RSI >= 70 en la vela del OB  [calibrar]
     # --- Estados de zona ---
     "EDAD_MAX": {"M15": 1000, "H1": 500, "H4": 300},  # velas hasta "vencida"
     # --- Salida ---
@@ -56,10 +68,9 @@ CONFIG = {
         "V75":      {"codigo": "R_75",     "nombre": "Volatility 75", "png": "reporte_smc_V75.png",      "html": "reporte_smc_V75.html",      "cache": "V75"},
     },
     # --- Capas opcionales: solo dibujo (no cambian R1-R4, puntaje, selección de zonas ni el mensaje) ---
-    "FVG_MIN_ATR": 0.3,               # capa fvg: tamaño mínimo del hueco, en ATR
     "CAPA_MAX_ELEMENTOS": 4,          # máximo de elementos por capa (los más cercanos al precio)
     "CAPAS": {
-        "fvg": False,                 # Fase 2: FVG + IFC
+        "fvg": False,                 # Fase 2: FVG
         "eqhl": False,                # Fase 2: líneas EQH/EQL
         "irl_erl": False,             # Fase 2: líneas IRL / ERL
         "albercas": False,            # Fase 2: máx/mín del D1 y W1 previos
@@ -72,6 +83,8 @@ CONFIG = {
     },
 }
 
+# Cambia cada vez que cambia una regla: el laboratorio no mezcla resultados de versiones distintas
+VERSION_REGLAS = "2a"
 ESTADOS_VIVOS = ("en_formacion", "fresca", "tocada")
 ESTADOS_CANDIDATOS = ("fresca", "tocada")
 NOMBRE_SESGO = {1: "alcista", -1: "bajista", 0: "rango"}
@@ -85,6 +98,35 @@ def atr_mediana(h, l, c, ventana):
     pc = np.concatenate(([c[0]], c[:-1]))
     tr = np.maximum.reduce([h - l, np.abs(h - pc), np.abs(l - pc)])
     return pd.Series(tr).rolling(ventana, min_periods=1).median().to_numpy()
+
+
+def rsi_media(c, ventana):
+    """RSI con medias simples móviles (solo pasado); NaN mientras no hay datos suficientes."""
+    delta = pd.Series(c, dtype=float).diff()
+    sube = delta.where(delta > 0, 0).rolling(window=ventana).mean()
+    baja = (-delta.where(delta < 0, 0)).rolling(window=ventana).mean()
+    return (100 - 100 / (1 + sube / baja)).to_numpy()
+
+
+def fvg_en(h, l, atr, t, min_atr):
+    """FVG que se completa en la vela t: (dir, bajo, alto) o None. Alcista si low[t] > high[t-2]."""
+    if t < 2:
+        return None
+    if l[t] > h[t - 2]:
+        d, lo, hi = 1, h[t - 2], l[t]
+    elif h[t] < l[t - 2]:
+        d, lo, hi = -1, h[t], l[t - 2]
+    else:
+        return None
+    if hi - lo < min_atr * atr[t]:
+        return None
+    return d, float(lo), float(hi)
+
+
+def profundidad_pct(z):
+    """Profundidad de la zona en el movimiento: 0 % = extremo del impulso, 100 % = strong point."""
+    largo = abs(z["precio_fuerte"] - z["ext_imp"])
+    return float(abs(z["medio"] - z["ext_imp"]) / largo * 100.0) if largo > 0 else None
 
 
 def posicion_en_tr(precio, tr):
@@ -133,8 +175,8 @@ def _crear_obs(signo, o, h, l, c, s, t, atr_t, idx_hl, cfg):
         o_, h_, l_, c_ = o, h, l, c
     else:
         o_, h_, l_, c_ = -o, -l, -h, -c
-    if s >= t:
-        return []
+    if s > t:
+        return []                # si s == t (la vela de ruptura es el extremo) la zona es su mecha
     cuerpo_min = cfg["CUERPO_CLARO"]
     desplaz = cfg["DESPLAZ_ATR"] * atr_t
 
@@ -188,6 +230,7 @@ def detectar(df, tf="M15", cfg=None):
     c = df["close"].to_numpy(float)
     N = len(df)
     atr = atr_mediana(h, l, c, cfg["ATR_VENTANA"])
+    rsi = rsi_media(c, cfg["RSI_VENTANA"])
     edad_max = cfg["EDAD_MAX"].get(tf, 10**9)
     max_libres = cfg["MAX_LIBRES"]
 
@@ -197,13 +240,105 @@ def detectar(df, tf="M15", cfg=None):
     ult_precio = {"alto": None, "bajo": None}
     eventos, puntos, zonas, trs = [], [], [], []
     bias = 0
-    fuerte = None                           # strong point vigente: {'idx','precio'}
+    fuerte = None                           # strong point vigente (origen del último tramo): {'idx','precio'}
     lg_desde = {"alto": False, "bajo": False}  # LG ocurrido desde el último BOS/CDC
     tr = None
 
+    def abrir_tr(d, idx_ancla, t, ancla, extremo, estado):
+        """TR en dirección d, desde su ancla (origen de la tendencia) hasta el extremo del movimiento."""
+        nonlocal tr
+        tr = {"dir": d, "idx_ancla": int(idx_ancla), "ancla": float(ancla), "idx_bos": t, "estado": estado,
+              "bajo": float(ancla if d == 1 else extremo),
+              "alto": float(extremo if d == 1 else ancla),
+              "idx_fin": None, "cerrado_por": None,
+              # Profundidad del retroceso (% del TR hacia el ancla). Es un dato, no un filtro.
+              "retroceso_pct": 0.0,          # desde el último extremo
+              "retroceso_max_pct": 0.0}      # el mayor de toda la vida del TR
+
+    def cerrar_tr(t, motivo):
+        """motivo: 'CDC' o 'ancla' (cierre más allá de su ancla sin CDC)."""
+        nonlocal tr
+        tr["idx_fin"], tr["cerrado_por"] = t, motivo
+        trs.append(tr)
+        tr = None
+
+    def pierde_ancla(t):
+        """¿La vela t cierra más allá del ancla del TR vigente?"""
+        return (c[t] < tr["ancla"]) if tr["dir"] == 1 else (c[t] > tr["ancla"])
+
+    def reemplazar_tr(t):
+        """Cierre más allá del ancla sin CDC: se cierra el TR y empieza el contrario, anclado en el extremo del
+        movimiento que se revierte. No queda establecido."""
+        d, i0 = -tr["dir"], tr["idx_ancla"]
+        cerrar_tr(t, "ancla")
+        if d == 1:
+            s = i0 + int(np.argmin(l[i0:t + 1]))
+            abrir_tr(d, s, t, l[s], h[s:t + 1].max(), "en_formacion")
+        else:
+            s = i0 + int(np.argmax(h[i0:t + 1]))
+            abrir_tr(d, s, t, h[s], l[s:t + 1].min(), "en_formacion")
+
+    def seguir_tr(t):
+        """El TR vigente sigue al precio: se extiende con cada extremo nuevo a su favor; si no, mide el retroceso."""
+        if tr["dir"] == 1 and h[t] > tr["alto"]:
+            tr["alto"], tr["retroceso_pct"] = float(h[t]), 0.0
+        elif tr["dir"] == -1 and l[t] < tr["bajo"]:
+            tr["bajo"], tr["retroceso_pct"] = float(l[t]), 0.0
+        elif tr["alto"] > tr["bajo"]:
+            fondo_retroceso = (tr["alto"] - l[t]) if tr["dir"] == 1 else (h[t] - tr["bajo"])
+            pct = float(fondo_retroceso / (tr["alto"] - tr["bajo"]) * 100.0)
+            tr["retroceso_pct"] = max(tr["retroceso_pct"], pct)
+            tr["retroceso_max_pct"] = max(tr["retroceso_max_pct"], pct)
+
+    def vincular_fvg(z, k):
+        """Anota el primer FVG del mismo sentido que cabe entre la vela del OB y las siguientes."""
+        if z["fvg"] is None and z["idx_ob"] + 2 <= k <= z["idx_ob"] + cfg["FVG_VINCULO_VELAS"]:
+            hueco = fvg_en(h, l, atr, k, cfg["FVG_MIN_ATR"])
+            if hueco is not None and hueco[0] == z["signo"]:
+                z["fvg"] = {"idx": k, "bajo": hueco[1], "alto": hueco[2]}
+
+    def marcar_r3(z, irl):
+        z["r3"], z["r3_idx"] = True, irl["conocido_en"]
+        z["r3_pivote"] = {"idx": irl["idx"], "precio": irl["precio"], "tipo": irl["tipo"]}
+
+    def marcar_zona(z, lgs):
+        """Marcas al nacer la zona: R1, R3 (retroactiva), RSI, divergencia, FVG y profundidad."""
+        d, i_ob = z["signo"], z["idx_ob"]
+        # R1: LG de un pivote confirmado (n=N_PIVOTE) o de EQH/EQL dentro de las R1_VENTANA velas previas al
+        # OB (incluida su vela). Se guarda el barrido más reciente (si hay varios en esa vela, el más extremo).
+        previos = [e for e in lgs if i_ob - cfg["R1_VENTANA"] <= e["idx"] <= i_ob]
+        if previos:
+            e = max(previos, key=lambda e: (e["idx"], -d * e["nivel"]))
+            z["r1"] = True
+            z["r1_lg"] = {"idx": e["idx"], "idx_nivel": e["idx_nivel"], "nivel": float(e["nivel"])}
+        # R3 retroactiva: IRL formada entre la vela del OB y hoy (todo conocido en t)
+        for irl in irls:
+            if irl["idx"] > i_ob and _irl_en_rango(irl["precio"], z):
+                marcar_r3(z, irl)
+                break
+        # RSI en la vela del OB (queda congelado)
+        v = rsi[i_ob]
+        if not np.isnan(v):
+            z["rsi_ob"] = float(v)
+            z["rsi_extremo"] = bool(v <= cfg["RSI_SOBREVENTA"] if d == 1 else v >= cfg["RSI_SOBRECOMPRA"])
+        # Divergencia RSI: la vela de referencia (Extremo: la del strong point; Decisional: la del OB) frente
+        # al pivote mayor anterior del mismo lado: el precio marca un extremo nuevo y el RSI no.
+        ref = z["idx_fuerte"] if z["tipo"] == "Extremo" else i_ob
+        lado, precios = ("bajo", l) if d == 1 else ("alto", h)
+        previo = next((p for p in reversed(pivotes) if p["tipo"] == lado and p["idx"] < ref), None)
+        if previo is not None:
+            i = previo["idx"]
+            if d * (precios[ref] - precios[i]) < 0 and d * (rsi[ref] - rsi[i]) > 0:   # con NaN es False
+                z["div_rsi"] = True
+                z["div_ref"] = {"idx": int(ref), "idx_previo": int(i)}
+        for k in range(i_ob + 2, min(i_ob + cfg["FVG_VINCULO_VELAS"], z["idx_creacion"]) + 1):
+            vincular_fvg(z, k)
+        if z["tipo"] == "Decisional":
+            z["prof_pct"] = profundidad_pct(z)
+
     def registrar_ruptura(d, tipo, t, ref):
         """BOS/CDC alcista (d=+1) o bajista (d=-1) en la vela t."""
-        nonlocal bias, fuerte, tr
+        nonlocal bias, fuerte
         # tramo del impulso: desde el weak point roto (BOS) o desde el strong roto (flip/CDC)
         inicio = ref["idx"] if tipo == "BOS" and ref is not None else fuerte["idx"]
         if d == 1:
@@ -223,20 +358,18 @@ def detectar(df, tf="M15", cfg=None):
         puntos.append({"tipo": nombre_debil, "idx": int(roto["idx"]), "precio": float(roto["precio"]),
                        "conocido_en": t})
 
-        # --- TR nuevo, del strong point al extremo de la vela de ruptura. El anterior se archiva con su
-        # vela de cierre; si lo cierra un CDC queda 'establecido'.
-        if tr is not None:
-            tr["idx_fin"], tr["cerrado_por"] = t, tipo
-            if tipo == "CDC":
-                tr["estado"] = "establecido"
-            trs.append(tr)
-        tr = {"dir": d, "idx_ini": int(s), "idx_bos": t, "estado": "en_formacion",
-              "bajo": float(precio_s if d == 1 else l[t]),
-              "alto": float(h[t] if d == 1 else precio_s),
-              "idx_fin": None, "cerrado_por": None,
-              # Profundidad del retroceso (% del TR hacia el strong point). Es un dato, no un filtro.
-              "retroceso_pct": 0.0,          # desde el último extremo
-              "retroceso_max_pct": 0.0}      # el mayor de toda la vida del TR
+        # --- TR (antes que las zonas: cada zona se mide contra el TR vigente en su vela de nacimiento)
+        extremo = h[t] if d == 1 else l[t]
+        # CDC: el ancla del TR nuevo es el origen del movimiento que rompe (s), no el strong point roto
+        if tipo == "CDC":                       # cierra el vigente y abre el nuevo, que queda establecido
+            if tr is not None:
+                cerrar_tr(t, "CDC")
+            abrir_tr(d, s, t, precio_s, extremo, "establecido")
+        elif tr is None:
+            abrir_tr(d, s, t, precio_s, extremo, "en_formacion")
+        elif pierde_ancla(t):
+            reemplazar_tr(t)
+        # en cualquier otro BOS el TR vigente sigue: no se re-ancla (el strong point sí avanza)
 
         # --- OBs (Extremo y, si corresponde, Decisional)
         if d == 1:
@@ -244,11 +377,8 @@ def detectar(df, tf="M15", cfg=None):
         else:
             idx_hl = [p["idx"] for p in pivotes if p["tipo"] == "alto"]
         lado_lg = "bajo" if d == 1 else "alto"
-        lgs_lado = [e["idx"] for e in eventos if e["tipo"] == "LG" and e["lado"] == lado_lg]
+        lgs_lado = [e for e in eventos if e["tipo"] == "LG" and e["lado"] == lado_lg]
         for z in _crear_obs(d, o, h, l, c, s, t, atr[t], idx_hl, cfg):
-            # R1: LG de un pivote confirmado (n=N_PIVOTE) o de EQH/EQL dentro de las R1_VENTANA velas
-            # previas al OB (incluida su vela). Todo LG ya nace de un pivote confirmado/EQ (ver 'libres').
-            r1 = any(z["idx_ob"] - cfg["R1_VENTANA"] <= i <= z["idx_ob"] for i in lgs_lado)
             medio = (z["alto"] + z["bajo"]) / 2.0
             entrada = medio if cfg["ENTRADA"] == "50" else (z["alto"] if d == 1 else z["bajo"])
             # Premium/descuento: contra el TR vigente en la vela de nacimiento, con extremos congelados
@@ -261,17 +391,16 @@ def detectar(df, tf="M15", cfg=None):
                 "idx_creacion": t, "evento": tipo, "atr": float(atr[t]),
                 "medio": float(medio), "entrada": float(entrada),
                 "idx_fuerte": int(s), "precio_fuerte": float(precio_s),
-                "r1": bool(r1), "r2": True,  # R2: la zona nace de un BOS/CDC con cuerpo
-                "r3": False, "r3_idx": None,
+                "r1": False, "r1_lg": None,
+                "r2": True,                  # R2: la zona nace de un BOS/CDC con cuerpo (vela idx_creacion)
+                "r3": False, "r3_idx": None, "r3_pivote": None,
+                "rsi_ob": None, "rsi_extremo": False, "div_rsi": False, "div_ref": None,
+                "fvg": None, "prof_pct": None,
                 "estado": "en_formacion", "n_toques": 0, "primer_toque": None,
                 "ext_imp": float(h[t] if d == 1 else l[t]),
                 "historial": [(t, "en_formacion")],
             })
-            # R3 retroactiva: IRL formada entre la vela del OB y hoy (todo conocido en t)
-            for irl in irls:
-                if irl["idx"] > z["idx_ob"] and _irl_en_rango(irl["precio"], z):
-                    z["r3"], z["r3_idx"] = True, irl["conocido_en"]
-                    break
+            marcar_zona(z, lgs_lado)
             zonas.append(z)
 
         bias = d
@@ -330,7 +459,15 @@ def detectar(df, tf="M15", cfg=None):
                     if (not z["r3"] and z["estado"] in ESTADOS_VIVOS and p2 > z["idx_ob"]
                             and (z["primer_toque"] is None or p2 < z["primer_toque"])
                             and _irl_en_rango(precio, z)):
-                        z["r3"], z["r3_idx"] = True, t
+                        marcar_r3(z, irl)
+
+        # FVG que se completa en t: puede sumar a zonas recién nacidas
+        for z in zonas:
+            vincular_fvg(z, t)
+
+        # El TR vigente avanza con la vela t, salvo que ella cierre más allá de su ancla
+        if tr is not None and not pierde_ancla(t):
+            seguir_tr(t)
 
         # ---- 3. Liquidez barrida (LG) y rupturas sobre pivotes sin barrer
         # Weak point a romper = el pivote más extremo aún libre (los pivotes internos menores
@@ -377,17 +514,9 @@ def detectar(df, tf="M15", cfg=None):
             elif rompe_bajo:
                 registrar_ruptura(-1, "BOS", t, ref_bajo)
 
-        # ---- 4. El TR activo se extiende mientras haga nuevos extremos; si no, se mide el retroceso
-        if tr is not None and tr["idx_bos"] < t:
-            if tr["dir"] == 1 and h[t] > tr["alto"]:
-                tr["alto"], tr["retroceso_pct"] = float(h[t]), 0.0
-            elif tr["dir"] == -1 and l[t] < tr["bajo"]:
-                tr["bajo"], tr["retroceso_pct"] = float(l[t]), 0.0
-            elif tr["alto"] > tr["bajo"]:
-                fondo_retroceso = (tr["alto"] - l[t]) if tr["dir"] == 1 else (h[t] - tr["bajo"])
-                pct = float(fondo_retroceso / (tr["alto"] - tr["bajo"]) * 100.0)
-                tr["retroceso_pct"] = max(tr["retroceso_pct"], pct)
-                tr["retroceso_max_pct"] = max(tr["retroceso_max_pct"], pct)
+        # ---- 4. Cierre más allá del ancla del TR sin que hubiera BOS/CDC en esta vela
+        if tr is not None and tr["idx_bos"] < t and pierde_ancla(t):
+            reemplazar_tr(t)
 
         # ---- 5. Máquina de estados de las zonas
         for z in zonas:
@@ -397,10 +526,11 @@ def detectar(df, tf="M15", cfg=None):
                 z["estado"] = "vencida"; z["historial"].append((t, "vencida")); continue
             compra = z["signo"] == 1
             if z["estado"] == "en_formacion":
-                if compra and h[t] > z["ext_imp"]:
-                    z["ext_imp"] = float(h[t]); continue
-                if not compra and l[t] < z["ext_imp"]:
-                    z["ext_imp"] = float(l[t]); continue
+                if (compra and h[t] > z["ext_imp"]) or (not compra and l[t] < z["ext_imp"]):
+                    z["ext_imp"] = float(h[t] if compra else l[t])
+                    if z["tipo"] == "Decisional":        # la profundidad se congela al terminar el impulso
+                        z["prof_pct"] = profundidad_pct(z)
+                    continue
                 z["estado"] = "fresca"; z["historial"].append((t, "fresca"))
             if compra:
                 invalida = c[t] < z["bajo"]
@@ -425,9 +555,9 @@ def detectar(df, tf="M15", cfg=None):
             elif z["estado"] == "fresca":
                 z["estado"] = "tocada"; z["historial"].append((t, "tocada"))
 
-    # TR de trabajo = último TR ESTABLECIDO (cerrado por un CDC); el actual aún está en formación
-    establecidos = [x for x in trs if x["estado"] == "establecido"]
-    tr_trabajo = establecidos[-1] if establecidos else None
+    # TR de trabajo = el vigente si está ESTABLECIDO (lo abrió un CDC). Un TR cerrado deja de serlo: tras perder
+    # su ancla no hay TR de trabajo hasta que otro CDC establezca uno.
+    tr_trabajo = tr if tr is not None and tr["estado"] == "establecido" else None
     tr_formacion = tr if tr is not None and tr["estado"] == "en_formacion" else None
 
     res = {
@@ -439,12 +569,19 @@ def detectar(df, tf="M15", cfg=None):
     }
     for z in zonas:
         z["puntaje"] = puntaje(z)
+        z["confluencias"] = confluencias(z)
     return res
 
 
 def puntaje(z):
     """Casillas R1-R4 cumplidas (R4 = no mitigada)."""
     return int(z["r1"]) + int(z["r2"]) + int(z["r3"]) + int(z["estado"] != "mitigada")
+
+
+def confluencias(z):
+    """Marcas adicionales de la zona (no filtran ni puntúan)."""
+    return [nombre for nombre, hay in (("FVG", z["fvg"] is not None), ("DIV RSI", z["div_rsi"]),
+                                       ("RSI", z["rsi_extremo"])) if hay]
 
 
 # =====================================================================
@@ -611,26 +748,22 @@ MINUTOS_TF = {"M15": 15, "H1": 60, "H4": 240}
 
 
 def capa_fvg(df, atr, min_atr):
-    """FVG: alcista si low[t] > high[t-2]; bajista si high[t] < low[t-2]. IFC = la vela t-2 que lo abre."""
+    """FVG: alcista si low[t] > high[t-2]; bajista si high[t] < low[t-2]. 'idx_ini' = vela t-2 (inicio del dibujo)."""
     h = df["high"].to_numpy(float)
     l = df["low"].to_numpy(float)
     N = len(h)
     out = []
     for t in range(2, N):
-        if l[t] > h[t - 2]:
-            d, lo, hi = 1, h[t - 2], l[t]
-        elif h[t] < l[t - 2]:
-            d, lo, hi = -1, h[t], l[t - 2]
-        else:
+        hueco = fvg_en(h, l, atr, t, min_atr)
+        if hueco is None:
             continue
-        if hi - lo < min_atr * atr[t]:
-            continue
+        d, lo, hi = hueco
         if t + 1 < N:   # relleno: cuánto del hueco recorrió el precio después
             prof = (hi - l[t + 1:].min()) if d == 1 else (h[t + 1:].max() - lo)
         else:
             prof = 0.0
         pct = float(min(max(prof / (hi - lo), 0.0), 1.0))
-        out.append({"dir": d, "idx": t, "idx_ifc": t - 2, "bajo": float(lo), "alto": float(hi),
+        out.append({"dir": d, "idx": t, "idx_ini": t - 2, "bajo": lo, "alto": hi,
                     "pct_relleno": pct, "conocido_en": t,
                     "estado": "fresca" if pct <= 0 else ("rellena" if pct >= 1 else "parcial")})
     return out
@@ -652,7 +785,7 @@ def capa_irl_erl(res, df):
     l = df["low"].to_numpy(float)
     out = []
     for i in res["irls"]:
-        if i["idx"] >= tr["idx_ini"] and tr["bajo"] < i["precio"] < tr["alto"]:
+        if i["idx"] >= tr["idx_ancla"] and tr["bajo"] < i["precio"] < tr["alto"]:
             out.append({"clase": "IRL", "tipo": i["tipo"], "idx": i["idx"], "bajo": i["precio"], "alto": i["precio"],
                         "conocido_en": i["conocido_en"],
                         "sin_barrer": _sin_barrer(i["precio"], i["idx"], i["tipo"], h, l)})

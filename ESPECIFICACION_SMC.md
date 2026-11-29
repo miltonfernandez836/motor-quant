@@ -8,7 +8,7 @@ Los números de fila (1, 2, … 21b, … 35f) son los de la columna "#" de la ho
 - Esta especificación manda sobre el código actual. Si el código y este documento difieren, se cambia el código.
 - Se implementa por **bloques** (sección 3), en orden. Cada bloque se verifica antes de pasar al siguiente.
 - Un cambio de lógica se hace **una sola vez** en `smc_nucleo.py` (compartido). Nada de copias por activo.
-- No tocar los reportes viejos (`reporte_v75.py`, `reporte_boom500.py`, `reporte_boom1000.py`), ni `deriv_datos.py`, ni `bot_diario.yml`. **Sí se pueden modificar** `smc_nucleo.py`, `datos_smc.py`, `reporte_smc.py`, `bot_smc.yml` y todo `laboratorio/` (incluido `lab_replay.py`).
+- No tocar los reportes viejos (`reporte_v75.py`, `reporte_boom500.py`, `reporte_boom1000.py`), ni `deriv_datos.py`, ni `bot_diario.yml`. **Sí se pueden modificar** `smc_nucleo.py` y todo `laboratorio/` (incluido `lab_replay.py`). **No se tocan hasta el Bloque 5** (el Lite): `reporte_smc.py`, `datos_smc.py` y `bot_smc.yml`.
 - Todo parámetro nuevo va en el bloque `CONFIG`, con el nombre indicado entre paréntesis.
 - Los tests (`python -m pytest tests`) deben seguir pasando, en especial el test anti-futuro. Cada regla nueva lleva su test con velas armadas a mano.
 - Las cosas marcadas **[calibrar]** son valores de partida, no verdades: se afinan en el laboratorio, por activo.
@@ -30,6 +30,7 @@ ATR = **mediana** móvil de 14 velas del rango verdadero (`ATR_VENTANA = 14`). U
 - Visualizador: M15 = 5000 velas (~52 días); H1 ≈ 1250; H4 ≈ 312; D1 ≈ 52.
 - **El replay del laboratorio usa la misma ventana** que el visualizador (hoy `VENTANAS` de `lab_replay.py` usa 2000/1000/500/120: cambiar). Así el laboratorio es espejo de lo que ve el visualizador.
 - Las zonas nacidas en las primeras ~100 velas de la ventana se ignoran (ATR y pivotes aún no se estabilizan).
+- Hasta el Bloque 5 la ventana de 52 días se aplica solo al núcleo, al replay y al visor del laboratorio. La descarga del Lite (`datos_smc.py`) no cambia todavía.
 
 ### 1.5 Vida de las zonas
 - Una zona vive hasta ser **mitigada** o **invalidada**. Al salir de la ventana de 52 días desaparece de la memoria.
@@ -81,6 +82,8 @@ Vigilar: hay tres azules (zonas H1, PDH/PDL, EMA 50). Se distinguen por forma (b
 | 5. Lite | Dibujo, leyendas y capas del visualizador | todo lo de "Dibujo" |
 
 El laboratorio verifica cada bloque (replay + `lab_galeria.py`). El Lite se adapta al final porque solo cambia el dibujo.
+
+**El visor del laboratorio (sección 5) se construye ahora, antes del Bloque 2b, y crece con cada bloque.** El dibujo de las marcas de cada bloque va en el visor, no en `reporte_smc.py`. Mientras el Lite no se toque, el visor tendrá su propio código de dibujo; al llegar al Bloque 5 se unifica en un módulo compartido.
 
 ---
 
@@ -187,7 +190,7 @@ Compra: RSI(14) ≤ 30 en la vela del OB. Venta: RSI(14) ≥ 70 en la vela del O
   - La etiqueta lleva el estado, p. ej. `1 · EXT 4/4 · fresca`.
 
 #### 24. Ventana de memoria (reemplaza el vencimiento por edad)
-Ver 1.4 y 1.5. Visualizador: ventana móvil de 52 días. Laboratorio: 12 meses de datos para análisis y replay con ventana de 52 días. **Pendiente de código (no es regla):** cómo descarga el Lite sus 3 corridas diarias (ver sección 5).
+Ver 1.4 y 1.5. Visualizador: ventana móvil de 52 días. Laboratorio: 12 meses de datos para análisis y replay con ventana de 52 días. **Pendiente de código (no es regla):** cómo descarga el Lite sus 3 corridas diarias (ver sección 6).
 
 #### 25. Selección de zonas mostradas
 El gráfico dibuja **todas** las zonas vivas (fresca y tocada), sin máximo. Numeradas: COMPRA primero, luego VENTA, cada grupo por cercanía al precio; la misma numeración en el gráfico y en el texto. El máximo de 5 aplica solo al texto del mensaje.
@@ -245,7 +248,69 @@ Se empieza con un solo modelo: **ruptura falsa**. Una vela cierra con el cuerpo 
 
 ---
 
-## 5. Pendientes (no son reglas)
+## 5. Visor del laboratorio (vista de 52 días)
+
+Una vista de reporte, interactiva, con **todos los indicadores** listos para encender o apagar. Es el equivalente de la imagen del código antiguo (52 días, todas las zonas), pero con las capas de esta especificación.
+
+### 6.1 Uso y archivos
+- Archivo nuevo: `laboratorio/lab_visor.py`. No modifica `reporte_smc.py`, `datos_smc.py` ni reglas del núcleo (solo puede exponer datos que falten, sin cambiar la lógica).
+- Uso: `python laboratorio/lab_visor.py --simbolo BOOM500 [--hasta "2026-11-09 12:00"] [--png] [--actualizar] [--max-capa N]`.
+- `--actualizar` corre `lab_datos` antes (descarga incremental). Sin él usa la caché M15 existente.
+- `--hasta` (UTC): ve el gráfico tal como estaba en esa fecha. Por defecto, la última vela cerrada. El núcleo solo recibe velas ≤ `--hasta` (sin mirar al futuro).
+- `--max-capa N`: máximo de elementos por capa opcional (FVG, EQH/EQL, etc.), los más cercanos al precio. Por defecto 4; `0` = sin tope. Las zonas OB no tienen tope.
+
+### 6.2 Datos
+- M15: últimas **5000** velas cerradas de la caché (`lab_datos.cargar`). H1, H4 y D1 derivadas con `derivar` y recortadas a 1250 / 312 / 52.
+- El visor pasa estas ventanas al núcleo. **No cambia `CONFIG` compartido.**
+
+### 6.3 Salida
+- `laboratorio/visor/visor_{simbolo}.html`: Plotly interactivo con las 5000 velas. Clic en la leyenda apaga o enciende una capa; doble clic aísla una.
+- Con `--png`: un PNG de las últimas 800 velas, con las capas en su estado por defecto.
+- Título: `BOOM 500 M15 · 52 días · hasta {fecha UTC} · H1 alcista · H4 bajista`.
+
+### 6.4 Capas (cada una es un `legendgroup`)
+Diseño por **registro**: cada capa declara su nombre, su función de dibujo y su estado por defecto. Una capa cuyo indicador aún no está implementado se omite sin error y aparece sola cuando se implemente.
+
+| Capa | Filas | Por defecto |
+|---|---|---|
+| Zonas vivas M15 (fresca = relleno fuerte, tocada = tenue), etiqueta `N · EXT/DEC X/4 · estado · marcas` | 11–13, 23, 25 | **ON** |
+| TR de trabajo + 50 % | 9 | **ON** |
+| CDC | 8 | **ON** |
+| Pastillas R1–R4 + leyenda de R1–R4 | 16–19 | **ON** |
+| Zonas mitigadas (solo borde punteado, hasta la vela de mitigación) | 23 | OFF |
+| TR en formación | 9 | OFF |
+| Strong / Weak | 5 | OFF |
+| Zonas H1 (azul) | 27 | OFF |
+| Zonas H4 (morado) | 27 | OFF |
+| FVG | 14 | OFF |
+| EQH / EQL | 28 | OFF |
+| IRL / ERL | 29 | OFF |
+| Albercas (PDH/PDL azul, PWH/PWL naranja) | 30 | OFF |
+| Inducement | 31 | OFF |
+| SMT | 32 | OFF |
+| EMAs 7 / 50 / 200 + marcas (círculo y rombo) | 35f | OFF |
+| Trendline de liquidez | 35 | OFF |
+| Wick POI | 35b | OFF |
+| FVG invertido | 35c | OFF |
+| Ruptura falsa | 35d | OFF |
+| Figuras (paso 1) | 35e | OFF |
+
+- Las marcas RSI, divergencia y confluencia FVG van en el **texto de la etiqueta** de la zona, no son capa.
+- Colores y estilos de línea: sección 1.7. Sin TP ni IFC.
+- Extensión del dibujo: zona viva hasta el borde derecho; mitigada hasta su vela de mitigación; TR cerrado hasta su vela de cierre.
+- El eje Y no se estira: una zona fuera del rango se indica con una flecha en el borde (rango y distancia %).
+
+### 6.5 Panel de datos (debajo del gráfico)
+Tabla HTML ordenable con una fila por zona (viva o mitigada): N, tipo (Extremo/Decisional), dirección, rango, estado, edad en velas, X/4, R1–R4 (✓/✗), **posición % en el TR** (fila 10), **profundidad %** (fila 13, solo Decisional), RSI, divergencia, FVG, SMT. **Aquí van los porcentajes**, no sobre el gráfico. Rotular siempre "pos. X %" o "prof. X %".
+
+### 6.6 Pruebas
+- Un test de que el visor con `--hasta t` solo usa velas ≤ t.
+- Un test de que cada capa del registro tiene estado por defecto declarado.
+- Que `python -m pytest tests` siga pasando.
+
+---
+
+## 6. Pendientes (no son reglas)
 
 1. **Leyenda de los %:** forma de mostrar fuera del gráfico la posición (fila 10) y la profundidad (fila 13). Rotular siempre: "pos. 7 %" o "prof. 93 %". En una compra la misma zona da 7 % y 93 %, así que nunca mostrar los dos sin rótulo.
 2. **Descarga del Lite:** pasa de 2000 a 5000 velas M15 (unas 9 peticiones por corrida entre las 4 temporalidades). Con 3 corridas al día, la idea de "la primera más larga y las otras más cortas" haría que las zonas cambien entre corridas. Alternativa a evaluar: caché de velas entre corridas (descarga incremental, como el laboratorio).
