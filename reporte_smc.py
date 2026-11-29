@@ -30,7 +30,7 @@ VELA_S = 900
 
 # Capas opcionales cuya lógica ya está implementada (Fase 1: ninguna)
 CAPAS_IMPLEMENTADAS = {"fvg", "eqhl", "irl_erl", "albercas", "inducement", "smt"}   # Fase 2 (apagadas por defecto)
-NOMBRE_CAPA = {"fvg": "FVG", "eqhl": "EQH/EQL", "irl_erl": "IRL / ERL", "albercas": "Albercas D1/W1",
+NOMBRE_CAPA = {"fvg": "FVG + IFC", "eqhl": "EQH/EQL", "irl_erl": "IRL / ERL", "albercas": "Albercas D1/W1",
                "inducement": "Inducement", "smt": "SMT"}
 COLOR_CAPA = {"fvg": "#4fc3f7", "eqhl": "#ffcc80", "irl_erl": "#4dd0e1", "albercas": "#aed581",
               "inducement": "#f48fb1", "smt": "#ffeb3b"}
@@ -46,34 +46,26 @@ COLOR = {  # (relleno, borde)
 # =====================================================================
 MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 FLECHA = {"alcista": "↑", "bajista": "↓"}          # 'rango' (u otro) -> ↔
-LEYENDA = "R1 barrió liquidez · R2 rompió con cuerpo · R3 retroceso interno · R4 sin mitigar"
-LEYENDA_GRAFICO = (LEYENDA + "<br>Pastilla «1·R2» = zona 1, regla R2 · RSI = sobreventa/sobrecompra en la vela del OB"
-                   " · DIV = divergencia RSI · FVG = hueco de precio junto al OB")
-GRUPO_REGLAS = "Reglas R1–R4"
+LEYENDA = "R1 liquidez barrida · R2 rompió estructura · R3 punto interno · R4 sin mitigar"
 
 
 def encabezado_sesgo(res):
     return f"H4: {res['H4']['sesgo']} | H1: {res['H1']['sesgo']}"
 
 
-def marcas(z):
-    """Confluencias de la zona (no filtran ni puntúan)."""
-    return [nombre for nombre, hay in (("RSI", z["rsi_extremo"]), ("DIV", z["div_rsi"]),
-                                       ("FVG", z["fvg"] is not None)) if hay]
-
-
 def etiqueta_corta(n, z):
-    return " · ".join([f"{n} · {'EXT' if z['tipo'] == 'Extremo' else 'DEC'} {z['puntaje']}/4"] + marcas(z))
+    return f"{n} · {'EXT' if z['tipo'] == 'Extremo' else 'DEC'} {z['puntaje']}/4"
 
 
 def linea_zona(n, z):
-    """N · bajo–alto · tipo · X/4 · falla R# (solo las que fallan) · marcas [· premium/descuento/fuera TR]."""
+    """N · bajo–alto · tipo · X/4 · falla R# (solo las que fallan) · TP {TP1} [· premium/descuento/fuera TR]."""
     fallan = [r for r, ok in (("R1", z["r1"]), ("R2", z["r2"]), ("R3", z["r3"]),
                               ("R4", z["estado"] != "mitigada")) if not ok]
+    tp1 = z.get("tp1")
     partes = [str(n), f"{z['bajo']:.0f}–{z['alto']:.0f}", z["tipo"], f"{z['puntaje']}/4"]
     if fallan:
         partes.append("falla " + " ".join(fallan))
-    partes += marcas(z)
+    partes.append(f"TP {tp1:.0f}" if tp1 is not None else "TP s/d")
     pos = z.get("pos_tr")
     if pos is not None:
         partes.append("fuera TR" if pos < 0 or pos > 100 else ("descuento" if pos < 50 else "premium"))
@@ -162,78 +154,6 @@ def rango_eje_y(df15, n_velas, cands=()):
     return [ymin - pad, ymax + pad]
 
 
-def _dibujar_reglas(capas, df15, index, i0, cands, rango_y, rotulos_ocupados=()):
-    """Pastillas R1-R4 de las zonas dibujadas, cada una donde ocurre: R1 en la vela del barrido (con una línea
-    desde el pivote barrido), R2 en la vela de la ruptura, R3 en el pivote menor y R4 al final de la zona.
-    Solo las reglas cumplidas; si el lugar es anterior a la ventana visible, esa pastilla no se dibuja.
-    'rotulos_ocupados' = textos ya puestos, como (vela_ini, vela_fin, y_min, y_max): las pastillas los esquivan."""
-    h = df15["high"].to_numpy(float)
-    l = df15["low"].to_numpy(float)
-    N = len(index)
-    span = rango_y[1] - rango_y[0]
-    alto_px = span * 0.04                                   # alto de una pastilla en unidades de precio
-    ancho_velas = max(3, int(round((N - i0 + 8) * 0.022)))  # ancho de una pastilla en velas
-    ocupados = list(rotulos_ocupados)
-
-    def x_de(i):   # admite posiciones a la derecha de la última vela (margen del gráfico)
-        return (index[min(i, N - 1)] + pd.Timedelta(seconds=VELA_S * max(0, i - N + 1))).strftime("%Y-%m-%d %H:%M:%S")
-
-    def caja(i, y):
-        return i - ancho_velas / 2, i + ancho_velas / 2, y - alto_px / 2, y + alto_px / 2
-
-    def libre(i, y):
-        a0, a1, b0, b1 = caja(i, y)
-        return all(a1 <= c0 or a0 >= c1 or b1 <= d0 or b0 >= d1 for c0, c1, d0, d1 in ocupados)
-
-    def lugar_r4(z):
-        """Al final de la zona; si está ocupado, más a la izquierda (sin salir de la zona) o algo arriba/abajo."""
-        ini = max(z["idx_ob"], i0) + ancho_velas
-        for k in (0, -1, 1, -2, 2, -3, 3):
-            for i in range(N + 2, ini - 1, -ancho_velas):
-                if libre(i, z["medio"] + k * alto_px):
-                    return i, z["medio"] + k * alto_px
-        return N + 2, z["medio"]
-
-    y_baja, y_sube = rango_y[0] + alto_px / 2, rango_y[1] - alto_px / 2
-    huecos = sorted(((dx, dy) for dx in range(-4, 5) for dy in range(-5, 6)), key=lambda p: (abs(p[0]) * 1.3 + abs(p[1])))
-
-    def cerca(i, y, lado):
-        """Hueco libre más cercano a (i, y), dentro del eje; a igual distancia prefiere alejarse hacia 'lado'."""
-        base = min(max(y, y_baja), y_sube)
-        for dx, dy in sorted(huecos, key=lambda p: (abs(p[0]) * 1.3 + abs(p[1]), p[1] * lado < 0)):
-            j, v = i + dx * ancho_velas, base + dy * alto_px
-            if y_baja <= v <= y_sube and i0 <= j <= N + 5 and libre(j, v):
-                return j, v
-        return i, base
-
-    def pastilla(n, regla, i, y, color):
-        ocupados.append(caja(i, y))
-        capas.trazo(GRUPO_REGLAS, x=[x_de(i)], y=[y], mode="markers+text", text=[f"{n}·{regla}"],
-                    textposition="middle center", textfont=dict(size=9, color="white"), cliponaxis=False,
-                    marker=dict(symbol="square", size=23, color=color, line=dict(color="white", width=1)))
-
-    for n, z in enumerate(cands, 1):
-        compra = z["signo"] == 1
-        color = "#00796b" if compra else "#c62828"
-        fuera = -1 if compra else 1                          # hacia dónde queda "fuera" de la zona
-        lg = z["r1_lg"]
-        if z["r1"] and lg is not None and lg["idx"] >= i0:
-            capas.trazo(GRUPO_REGLAS, x=[x_de(max(lg["idx_nivel"], i0)), x_de(lg["idx"])],
-                        y=[lg["nivel"], lg["nivel"]], mode="lines", line=dict(color="white", width=1.2))
-            extremo = l[lg["idx"]] if compra else h[lg["idx"]]
-            pastilla(n, "R1", *cerca(lg["idx"], extremo + fuera * alto_px * 0.7, fuera), color)
-        t = z["idx_creacion"]
-        if z["r2"] and t >= i0:
-            extremo = h[t] if compra else l[t]
-            pastilla(n, "R2", *cerca(t, extremo - fuera * alto_px * 0.7, -fuera), color)
-        piv = z["r3_pivote"]
-        if z["r3"] and piv is not None and piv["idx"] >= i0:
-            lado = 1 if piv["tipo"] == "alto" else -1
-            pastilla(n, "R3", *cerca(piv["idx"], piv["precio"] + lado * alto_px * 0.7, lado), color)
-        if z["estado"] != "mitigada":
-            pastilla(n, "R4", *lugar_r4(z), color)
-
-
 def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE_ACTIVO, extra=None):
     m15 = res["M15"]
     index = m15["index"]
@@ -255,7 +175,6 @@ def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE
     # Orden de la leyenda: capas del núcleo siempre activas
     capas.registrar("OB Extremo", "#26a69a")
     capas.registrar("OB Decisional", "#80cbc4")
-    capas.registrar(GRUPO_REGLAS, "#eeeeee")
     capas.registrar("TR de trabajo + 50%", "#ffd54f")
     capas.registrar("TR en formación", "#bcaaa4")
     capas.registrar("Strong/Weak points", "#ba68c8")
@@ -304,24 +223,10 @@ def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE
         capas.trazo(f"Franjas {tf}", x=[x_der], y=[y], mode="text", textposition="top left",
                     text=[texto], textfont=dict(size=10, color="#b0bec5"), cliponaxis=False)
 
-    # --- Último TR de trabajo ya cerrado (si cerró dentro de la ventana): atenuado, hasta su vela de cierre
-    cerrados = [x for x in m15["trs"] if x["estado"] == "establecido" and x["idx_fin"] >= i0]
-    if cerrados:
-        x_tr = cerrados[-1]
-        xa, xb = _x(index, max(x_tr["idx_ancla"], i0)), _x(index, x_tr["idx_fin"])
-        medio = (x_tr["alto"] + x_tr["bajo"]) / 2
-        xr, yr = _rect(xa, xb, x_tr["bajo"], x_tr["alto"])
-        capas.trazo("TR de trabajo + 50%", x=xr, y=yr, mode="lines", name="TR cerrado",
-                    line=dict(color="rgba(255,213,79,0.25)", width=1))
-        capas.trazo("TR de trabajo + 50%", x=[xa, xb], y=[medio, medio], mode="lines", name="TR cerrado 50%",
-                    line=dict(color="rgba(255,213,79,0.3)", width=1, dash="dash"))
-        capas.trazo("TR de trabajo + 50%", x=[xb], y=[x_tr["alto"]], mode="text", textposition="top left",
-                    text=["TR cerrado"], textfont=dict(size=9, color="rgba(255,213,79,0.6)"))
-
-    # --- TR de trabajo (vigente y establecido por un CDC): sigue al precio; su 50% separa premium de descuento
+    # --- TR de trabajo (último ESTABLECIDO): su 50% separa premium de descuento
     tr = m15["tr_trabajo"]
     if tr is not None and tr["alto"] > tr["bajo"]:
-        xa = _x(index, max(tr["idx_ancla"], i0))
+        xa = _x(index, max(tr["idx_ini"], i0))
         medio = (tr["alto"] + tr["bajo"]) / 2
         xr, yr = _rect(xa, x_der, tr["bajo"], tr["alto"])
         capas.trazo("TR de trabajo + 50%", x=xr, y=yr, mode="lines",
@@ -335,7 +240,7 @@ def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE
     # --- TR en formación: aparte, línea fina y etiqueta propia
     trf = m15["tr_formacion"]
     if trf is not None and trf["alto"] > trf["bajo"]:
-        xa = _x(index, max(trf["idx_ancla"], i0))
+        xa = _x(index, max(trf["idx_ini"], i0))
         xr, yr = _rect(xa, x_der, trf["bajo"], trf["alto"])
         capas.trazo("TR en formación", x=xr, y=yr, mode="lines",
                     line=dict(color="rgba(188,170,164,0.6)", width=0.6, dash="dot"))
@@ -364,10 +269,6 @@ def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE
                     textfont=dict(size=11, color="#ffb74d"))
 
     # --- Zonas vivas M15 (rectángulos desde la vela del OB hasta el borde derecho)
-    velas_por_px = (n_tot - i0 + 8) / 1320.0                          # ancho útil del gráfico: 1320 px
-    # textos ya colocados, para que las pastillas no los tapen: flechas, franjas y (abajo) etiquetas de zona
-    ocupados = [(n_tot + 6 - 175 * velas_por_px, n_tot + 7, y - span * 0.018, y + span * 0.018) for y in ys_flechas]
-    ocupados += [(n_tot + 7 - 60 * velas_por_px, n_tot + 7, y, y + span * 0.025) for y in puestas[len(ys_flechas):]]
     for n, z in enumerate(cands, 1):
         grupo = f"OB {z['tipo']}"
         relleno, borde = COLOR[z["dir"]]
@@ -383,14 +284,9 @@ def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE
             texto += f" · desde {index[z['idx_ob']].strftime('%d/%m %H:%M')}"
         # Si la zona empieza cerca del borde derecho, la etiqueta va hacia la izquierda (no se corta)
         cerca_borde = (z["idx_ob"] - i0) / max(1, n_tot - i0 + 8) > 0.8
-        x_ini, ancho = max(z["idx_ob"], i0), len(texto) * 7.0 * velas_por_px
-        ocupados.append((x_ini - ancho if cerca_borde else x_ini, x_ini if cerca_borde else x_ini + ancho,
-                         z["alto"], z["alto"] + span * 0.032))
         capas.trazo(grupo, x=[xa], y=[z["alto"]], mode="text", text=[texto], cliponaxis=False,
                     textposition="top left" if cerca_borde else "top right",
                     textfont=dict(size=12, color="white"))
-
-    _dibujar_reglas(capas, df15, index, i0, cands, rango_y, ocupados)
 
     # --- Capas opcionales de la Fase 2 (apagadas por defecto; solo dibujo). 'extra' = elementos ya elegidos
     extra = extra or {}
@@ -401,11 +297,9 @@ def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE
     fig.update_layout(
         title=f"{nombre} M15 | {encabezado_sesgo(res)}",
         template="plotly_dark", width=1400, height=800, xaxis_rangeslider_visible=False,
-        margin=dict(l=50, r=30, t=90, b=95),
+        margin=dict(l=50, r=30, t=90, b=40),
         legend=dict(orientation="h", y=1.07, x=0, groupclick="togglegroup"),
         xaxis=dict(range=[x_izq, x_der]), yaxis=dict(range=rango_y))
-    fig.add_annotation(xref="paper", yref="paper", x=0, y=0, yshift=-48, xanchor="left", yanchor="top",
-                       showarrow=False, align="left", text=LEYENDA_GRAFICO, font=dict(size=11, color="#e0e0e0"))
     return fig
 
 
@@ -418,11 +312,21 @@ def _dibujar_capas(capas, df15, index, i0, x_izq, x_der, extra, cands):
         g, col = NOMBRE_CAPA["fvg"], COLOR_CAPA["fvg"]
         relleno = "rgba(79,195,247,0.16)" if e["dir"] == 1 else "rgba(255,171,145,0.16)"
         borde = col if e["dir"] == 1 else "#ffab91"
-        xr, yr = _rect(x_desde(e["idx_ini"]), x_der, e["bajo"], e["alto"])
+        xr, yr = _rect(x_desde(e["idx_ifc"]), x_der, e["bajo"], e["alto"])
         capas.trazo(g, x=xr, y=yr, mode="lines", fill="toself", fillcolor=relleno, line=dict(color=borde, width=0.8))
         capas.trazo(g, x=[x_der], y=[e["alto"]], mode="text", textposition="top left", cliponaxis=False,
                     text=[f"FVG {'↑' if e['dir'] == 1 else '↓'} {e['estado']} {e['pct_relleno'] * 100:.0f}%"],
                     textfont=dict(size=9, color=borde))
+        if e["idx_ifc"] >= i0:   # IFC: la vela t-2 que abre el hueco
+            ob = [n for n, z in enumerate(cands, 1) if z["idx_ob"] == e["idx_ifc"]]
+            texto = f"IFC = OB {ob[0]}" if ob else "IFC"
+            if ob:
+                print(f"ℹ️ El IFC de un FVG ({_x(index, e['idx_ifc'])}) coincide con el OB {ob[0]} dibujado.")
+            alcista = e["dir"] == 1
+            capas.trazo(g, x=[_x(index, e["idx_ifc"])], y=[float(df15["low" if alcista else "high"].iloc[e["idx_ifc"]])],
+                        mode="markers+text", text=[texto], textposition="bottom center" if alcista else "top center",
+                        marker=dict(symbol="circle-open", size=9, color=borde), textfont=dict(size=9, color=borde),
+                        cliponaxis=False)
 
     for e in extra.get("eqhl", []):
         g, col = NOMBRE_CAPA["eqhl"], COLOR_CAPA["eqhl"]

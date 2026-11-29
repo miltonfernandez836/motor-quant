@@ -248,6 +248,7 @@ def detectar(df, tf="M15", cfg=None):
         """TR en dirección d, desde su ancla (origen de la tendencia) hasta el extremo del movimiento."""
         nonlocal tr
         tr = {"dir": d, "idx_ancla": int(idx_ancla), "ancla": float(ancla), "idx_bos": t, "estado": estado,
+              "idx_ini": int(idx_ancla),     # alias que lee reporte_smc.py (se quita en el Bloque 5)
               "bajo": float(ancla if d == 1 else extremo),
               "alto": float(extremo if d == 1 else ancla),
               "idx_fin": None, "cerrado_por": None,
@@ -763,7 +764,8 @@ def capa_fvg(df, atr, min_atr):
         else:
             prof = 0.0
         pct = float(min(max(prof / (hi - lo), 0.0), 1.0))
-        out.append({"dir": d, "idx": t, "idx_ini": t - 2, "bajo": lo, "alto": hi,
+        out.append({"dir": d, "idx": t, "idx_ini": t - 2, "idx_ifc": t - 2,   # idx_ifc: alias para reporte_smc.py
+                    "bajo": lo, "alto": hi,
                     "pct_relleno": pct, "conocido_en": t,
                     "estado": "fresca" if pct <= 0 else ("rellena" if pct >= 1 else "parcial")})
     return out
