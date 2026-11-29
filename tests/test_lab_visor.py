@@ -92,6 +92,11 @@ def test_hasta_lo_posterior_no_cambia_nada_del_visor(m15):
 @pytest.fixture
 def entorno(m15, monkeypatch, tmp_path):
     """principal() sin red, sin caché real y escribiendo en una carpeta temporal."""
+    async def sin_red(codigo, end, parar_en, red):
+        raise ConnectionError("los tests no usan la red")
+
+    monkeypatch.setattr(lab_datos, "bajar", sin_red)
+    monkeypatch.setattr(lab_datos, "DIR_DATOS", str(tmp_path / "datos"))
     monkeypatch.setattr(lab_datos, "cargar", lambda simbolo: m15)
     monkeypatch.setattr(visor, "DIR_VISOR", str(tmp_path))
     vistos = []
@@ -136,8 +141,57 @@ def test_actualizar_descarga_antes_de_leer_la_cache(entorno, monkeypatch):
     visor.principal(["--actualizar"])
     assert orden == [("actualizar", "BOOM500"), ("cargar", "BOOM500")]
     orden.clear()
-    visor.principal([])
+    visor.principal(["--sin-descarga"])
     assert orden == [("cargar", "BOOM500")]
+
+
+def _deriv_falso(monkeypatch, m15, n_nuevas):
+    """Simula Deriv: 'n_nuevas' velas después de la caché, la última todavía sin cerrar."""
+    pedidos = []
+    inicio = int(m15.index[-1].timestamp())
+    velas = {e: {"epoch": e, "open": 1000, "high": 1001, "low": 999, "close": 1000.5}
+             for e in (inicio + 900 * k for k in range(0, n_nuevas + 1))}
+
+    async def bajar(codigo, end, parar_en, red):
+        pedidos.append((codigo, end, parar_en))
+        return velas
+
+    monkeypatch.setattr(lab_datos, "bajar", bajar)
+    ahora = max(velas) + 300                                    # la última vela lleva 5 minutos abierta
+    monkeypatch.setattr(visor.time, "time", lambda: ahora)
+    return pedidos
+
+
+def test_por_defecto_llega_hasta_la_ultima_vela_cerrada_sin_tocar_la_cache_del_laboratorio(entorno, monkeypatch, m15):
+    carpeta, vistos = entorno
+    original = m15.copy()
+    pedidos = _deriv_falso(monkeypatch, m15, 5)
+    guardados = []
+    monkeypatch.setattr(lab_datos, "guardar", lambda *a: guardados.append(a))
+    visor.principal([])
+    esperado = m15.index[-1] + pd.Timedelta(minutes=15 * 4)     # la 5ª nueva está en formación
+    assert vistos[0]["M15"].index[-1] == esperado and len(vistos[0]["M15"]) == 5000
+    assert pedidos == [("BOOM500", "latest", int(m15.index[-1].timestamp()))]    # solo lo que falta
+    assert not guardados and m15.equals(original)
+    propia = pd.read_csv(visor.ruta_cache_visor("BOOM500"))
+    assert propia["epoch"].iloc[-1] == int(esperado.timestamp())
+    # la vez siguiente parte de la caché propia y no vuelve a pedir si no hay vela nueva cerrada
+    visor.principal([])
+    assert len(pedidos) == 1 and vistos[1]["M15"].index[-1] == esperado
+
+
+def test_sin_descarga_y_hasta_ya_cubierto_no_usan_la_red(entorno, monkeypatch, m15):
+    pedidos = _deriv_falso(monkeypatch, m15, 5)
+    visor.principal(["--sin-descarga"])
+    visor.principal(["--hasta", f"{m15.index[5500]:%Y-%m-%d %H:%M}"])
+    assert pedidos == []
+
+
+def test_si_la_descarga_falla_avisa_y_usa_lo_guardado(entorno, m15, capsys):
+    _, vistos = entorno
+    visor.principal([])
+    assert vistos[0]["M15"].index[-1] == m15.index[-1]
+    assert "No se pudo descargar" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

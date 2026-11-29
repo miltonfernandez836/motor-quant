@@ -254,8 +254,9 @@ Una vista de reporte, interactiva, con **todos los indicadores** listos para enc
 
 ### 6.1 Uso y archivos
 - Archivo nuevo: `laboratorio/lab_visor.py`. No modifica `reporte_smc.py`, `datos_smc.py` ni reglas del núcleo (solo puede exponer datos que falten, sin cambiar la lógica).
-- Uso: `python laboratorio/lab_visor.py --simbolo BOOM500 [--hasta "2026-11-09 12:00"] [--png] [--actualizar] [--max-capa N]`.
-- `--actualizar` corre `lab_datos` antes (descarga incremental). Sin él usa la caché M15 existente.
+- Uso: `python laboratorio/lab_visor.py --simbolo BOOM500 [--hasta "2026-11-09 12:00"] [--png] [--sin-descarga] [--actualizar] [--max-capa N]`.
+- Por defecto el visor descarga las velas que falten hasta la última cerrada y las guarda en su propia caché (no modifica la del laboratorio). Si la descarga falla, avisa y usa lo guardado. `--sin-descarga` usa solo lo guardado; con `--hasta` dentro de los datos guardados no descarga.
+- `--actualizar` corre `lab_datos` antes (actualiza la caché del laboratorio, 12 meses).
 - `--hasta` (UTC): ve el gráfico tal como estaba en esa fecha. Por defecto, la última vela cerrada. El núcleo solo recibe velas ≤ `--hasta` (sin mirar al futuro).
 - `--max-capa N`: máximo de elementos por capa opcional (FVG, EQH/EQL, etc.), los más cercanos al precio. Por defecto 4; `0` = sin tope. Las zonas OB no tienen tope.
 

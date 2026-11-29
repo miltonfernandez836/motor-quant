@@ -1,11 +1,15 @@
 """Laboratorio: visor de 52 días (sección 5 de ESPECIFICACION_SMC.md).
 
 Uso:
-    python laboratorio/lab_visor.py --simbolo BOOM500
+    python laboratorio/lab_visor.py --simbolo BOOM500                  # con datos hasta ahora
     python laboratorio/lab_visor.py --simbolo BOOM500 --hasta "2026-11-09 12:00" --png
-    python laboratorio/lab_visor.py --simbolo BOOM500 --actualizar --max-capa 0
+    python laboratorio/lab_visor.py --simbolo BOOM500 --sin-descarga --max-capa 0
 
-Toma las últimas 5000 velas M15 de la caché del laboratorio (H1/H4/D1 derivadas: 1250/312/52), corre el núcleo
+Por defecto descarga las velas que falten hasta la última cerrada y las guarda en su propia caché
+(laboratorio/datos/visor_{simbolo}_M15.csv): la caché del laboratorio no se modifica (para eso está
+--actualizar). Si la descarga falla, avisa y usa lo que haya guardado.
+
+Toma las últimas 5000 velas M15 (H1/H4/D1 derivadas: 1250/312/52), corre el núcleo
 y genera laboratorio/visor/visor_{simbolo}.html (interactivo, con una capa por indicador y la tabla de datos
 debajo) y, con --png, la imagen de las últimas 800 velas con las capas en su estado por defecto.
 
@@ -20,6 +24,7 @@ import asyncio
 import html
 import os
 import sys
+import time
 from dataclasses import dataclass
 
 import pandas as pd
@@ -40,6 +45,8 @@ CONFIG_VISOR = {
     "CDC_ULTIMOS": 4,            # fila 8   (con --max-capa 0 se dibujan todos)
     "STRONG_WEAK_ULTIMOS": 6,    # fila 5   (con --max-capa 0 se dibujan todos)
     "TIMEOUT_PNG_S": 120,
+    "DIAS_DESCARGA": 64,         # cuánto se baja como máximo (la ventana de 52 días con margen)
+    "VELAS_CACHE": 8000,         # velas que se guardan en la caché propia del visor
 }
 DIR_VISOR = os.path.join(LAB, "visor")
 VELA = pd.Timedelta(minutes=15)
@@ -56,13 +63,69 @@ LEYENDA_REGLAS = ("R1 barrió liquidez · R2 rompió con cuerpo · R3 retroceso 
 # =====================================================================
 # Datos
 # =====================================================================
+def ruta_cache_visor(simbolo):
+    return os.path.join(lab_datos.DIR_DATOS, f"visor_{simbolo}_M15.csv")
+
+
+def _unir(*marcos):
+    """Velas de varios orígenes sin repetir (gana el último) y en orden."""
+    con_datos = [m for m in marcos if len(m)]
+    if not con_datos:
+        return marcos[0]
+    todo = pd.concat(con_datos)
+    return todo[~todo.index.duplicated(keep="last")].sort_index()
+
+
+def datos_locales(simbolo):
+    """Caché del laboratorio más las velas recientes que ya haya bajado el visor."""
+    laboratorio = lab_datos.cargar(simbolo)
+    try:
+        propias = pd.read_csv(ruta_cache_visor(simbolo))
+    except FileNotFoundError:
+        return laboratorio
+    propias.index = pd.to_datetime(propias["epoch"], unit="s", utc=True)
+    propias.index.name = "datetime"
+    return _unir(laboratorio, propias[["open", "high", "low", "close"]].astype(float))
+
+
+def completar_hasta_hoy(simbolo, local, ahora=None):
+    """Añade a 'local' las velas M15 CERRADAS que falten hasta ahora y las guarda en la caché del visor.
+    Si la descarga falla, avisa y devuelve lo local."""
+    ahora = int(time.time()) if ahora is None else int(ahora)
+    vela_s = int(VELA.total_seconds())
+    ultima = int(local.index[-1].timestamp()) if len(local) else 0
+    if ahora < ultima + 2 * vela_s:                  # la siguiente vela aún no ha cerrado
+        return local
+    desde = max(ultima, ahora - CONFIG_VISOR["DIAS_DESCARGA"] * 86400)
+    codigo = smc.CONFIG["ACTIVOS"][simbolo]["codigo"]
+    print("⬇️ Descargando las velas que faltan hasta ahora...", flush=True)
+    try:
+        velas = asyncio.run(lab_datos.bajar(codigo, "latest", desde, smc.CONFIG["RED"]))
+    except Exception as e:
+        print(f"⚠️ No se pudo descargar ({e!r}): se usan los datos guardados.")
+        return local
+    cerradas = sorted((c for c in velas.values() if c["epoch"] + vela_s <= ahora), key=lambda c: c["epoch"])
+    if not cerradas:
+        print("⚠️ Deriv no entregó velas nuevas: se usan los datos guardados.")
+        return local
+    nuevas = pd.DataFrame(cerradas)
+    nuevas.index = pd.to_datetime(nuevas["epoch"], unit="s", utc=True)
+    nuevas.index.name = "datetime"
+    todo = _unir(local, nuevas[["open", "high", "low", "close"]].astype(float))
+    guardar = todo.iloc[-CONFIG_VISOR["VELAS_CACHE"]:].copy()
+    guardar.insert(0, "epoch", [int(t.timestamp()) for t in guardar.index])
+    os.makedirs(lab_datos.DIR_DATOS, exist_ok=True)
+    guardar.to_csv(ruta_cache_visor(simbolo), index=False)
+    return todo
+
+
 def preparar(m15, hasta=None):
     """Ventanas del visor con SOLO velas cerradas hasta 'hasta' (por defecto, todas las de la caché).
     Devuelve (dfs, instante de cierre de la última vela M15 incluida)."""
     if hasta is not None:
         m15 = m15[m15.index + VELA <= hasta]
     if len(m15) == 0:
-        raise SystemExit("No hay velas M15 hasta esa fecha (revisa --hasta o ejecuta con --actualizar).")
+        raise SystemExit("No hay velas M15 hasta esa fecha (revisa --hasta o la conexión).")
     t_fin = m15.index[-1] + VELA
     ventanas = CONFIG_VISOR["VENTANAS"]
     dfs = {"M15": m15.iloc[-ventanas["M15"]:]}
@@ -286,7 +349,7 @@ def _agrupar(v, items):
 
 
 def capa_reglas(v, p):
-    for n, z in v.vivas:                                     # R1: línea del pivote barrido a la vela del barrido
+    for _, z in v.vivas:                                     # R1: línea del pivote barrido a la vela del barrido
         lg = z["r1_lg"]
         if v.dentro(z) and z["r1"] and lg["idx"] >= v.i0:
             p(x=[v.xi(lg["idx_nivel"]), v.xi(lg["idx"])], y=[lg["nivel"], lg["nivel"]], mode="lines",
@@ -608,7 +671,9 @@ def leer_argumentos(argv=None):
     ap.add_argument("--simbolo", default="BOOM500", choices=list(smc.CONFIG["ACTIVOS"]))
     ap.add_argument("--hasta", help='instante UTC, p. ej. "2026-11-09 12:00": solo velas cerradas hasta entonces')
     ap.add_argument("--png", action="store_true", help=f"además, PNG de las últimas {CONFIG_VISOR['VELAS_PNG']} velas")
-    ap.add_argument("--actualizar", action="store_true", help="antes, descarga lo que falte en la caché (lab_datos)")
+    ap.add_argument("--sin-descarga", action="store_true", help="no descarga: usa solo las velas ya guardadas")
+    ap.add_argument("--actualizar", action="store_true",
+                    help="antes, actualiza la caché del laboratorio (lab_datos: 12 meses)")
     ap.add_argument("--max-capa", type=int, default=smc.CONFIG["CAPA_MAX_ELEMENTOS"],
                     help="elementos por capa opcional, los más cercanos al precio (0 = sin tope)")
     args = ap.parse_args(argv)
@@ -621,16 +686,25 @@ def principal(argv=None):
     args = leer_argumentos(argv)
     if args.actualizar:
         asyncio.run(lab_datos.actualizar(args.simbolo))
-    m15 = lab_datos.cargar(args.simbolo)
-    if len(m15) == 0:
-        raise SystemExit(f"No hay caché M15 de {args.simbolo}: ejecuta con --actualizar.")
     hasta = None
     if args.hasta:
         hasta = pd.Timestamp(args.hasta)
         hasta = hasta.tz_localize("UTC") if hasta.tzinfo is None else hasta.tz_convert("UTC")
-        if hasta > m15.index[-1] + VELA:
-            print(f"⚠️ La caché termina antes de --hasta ({m15.index[-1] + VELA:%Y-%m-%d %H:%M} UTC).")
+    m15 = datos_locales(args.simbolo)
+    # Con --hasta dentro de lo guardado no hace falta descargar
+    cubierto = hasta is not None and len(m15) and hasta <= m15.index[-1] + VELA
+    if not (args.sin_descarga or args.actualizar or cubierto):
+        m15 = completar_hasta_hoy(args.simbolo, m15)
+    if len(m15) == 0:
+        raise SystemExit(f"No hay velas M15 de {args.simbolo}: revisa la conexión o ejecuta con --actualizar.")
+    fin_datos = m15.index[-1] + VELA
+    if hasta is not None and hasta > fin_datos:
+        print(f"⚠️ Los datos terminan antes de --hasta ({fin_datos:%Y-%m-%d %H:%M} UTC).")
+    elif hasta is None and pd.Timestamp.now(tz="UTC") - fin_datos > pd.Timedelta(hours=1):
+        print(f"⚠️ EL GRÁFICO NO LLEGA A HOY: los datos terminan el {fin_datos:%Y-%m-%d %H:%M} UTC.")
     dfs, t_fin = preparar(m15, hasta)
+    if (dfs["M15"].index.to_series().diff() > VELA).any():
+        print("⚠️ Faltan velas dentro de la ventana: ejecuta con --actualizar.")
     if len(dfs["M15"]) < CONFIG_VISOR["VENTANAS"]["M15"]:
         print(f"⚠️ Solo hay {len(dfs['M15'])} velas M15 hasta esa fecha (la ventana es de 5000).")
     print(f"🧠 Núcleo sobre {len(dfs['M15'])} velas M15 hasta {t_fin:%Y-%m-%d %H:%M} UTC...", flush=True)

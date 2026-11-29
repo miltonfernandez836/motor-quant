@@ -84,10 +84,11 @@ Reporte de zonas vivas (OB Extremo/Decisional) con fichas de verificación para 
 Vista de 52 días con todos los indicadores como capas. Aquí se dibuja lo de cada bloque mientras el Lite no se toque (se unificará en el Bloque 5). Solo dibuja: las reglas están en `smc_nucleo.py`.
 
 ```
-python laboratorio/lab_visor.py --simbolo BOOM500 [--hasta "2026-11-09 12:00"] [--png] [--actualizar] [--max-capa N]
+python laboratorio/lab_visor.py --simbolo BOOM500 [--hasta "2026-11-09 12:00"] [--png] [--sin-descarga] [--actualizar] [--max-capa N]
 ```
 
-- Datos: últimas 5000 velas M15 de la caché del laboratorio; H1/H4/D1 derivadas y recortadas a 1250/312/52 (`CONFIG_VISOR["VENTANAS"]`, no toca `smc.CONFIG`). `--hasta` (UTC) deja solo velas **cerradas** hasta ese instante. `--actualizar` corre antes `lab_datos` (modifica la caché: añade lo nuevo y recorta a 12 meses).
+- Por defecto llega hasta la **última vela cerrada**: descarga lo que falte (`completar_hasta_hoy`, perfil `CONFIG["RED"]`) y lo guarda en `laboratorio/datos/visor_{simbolo}_M15.csv`, sin modificar la caché del laboratorio; si la descarga falla, avisa y usa lo guardado. `--sin-descarga` no usa la red; con `--hasta` dentro de lo guardado tampoco se descarga.
+- Datos: últimas 5000 velas M15; H1/H4/D1 derivadas y recortadas a 1250/312/52 (`CONFIG_VISOR["VENTANAS"]`, no toca `smc.CONFIG`). `--hasta` (UTC) deja solo velas **cerradas** hasta ese instante. `--actualizar` corre antes `lab_datos` (modifica la caché del laboratorio: añade lo nuevo y recorta a 12 meses).
 - Salida en `laboratorio/visor/` (ignorada por git): `visor_{simbolo}.html` (autocontenido, 5000 velas; clic en la leyenda apaga/enciende, doble clic aísla; tabla ordenable de zonas vivas y mitigadas, donde van «pos. X %» y «prof. X %») y con `--png` la imagen de las últimas 800 velas (necesita Chrome/kaleido).
 - `--max-capa N` (4; 0 = sin tope) limita FVG, EQH/EQL, IRL/ERL, albercas, inducement y SMT. Las zonas OB no tienen tope; CDC muestra los últimos 4 y Strong/Weak los últimos 6 (con 0, todos).
 - Capas: registro `REGISTRO` (nombre, estado por defecto, color, función, clave). Encendidas: zonas vivas, TR de trabajo + 50 %, CDC y pastillas R1–R4. Una función que devuelve `None` = indicador sin implementar: la capa no aparece. Las de la Fase 3 (y EMAs, figuras) aparecen solas cuando `smc.calcular_capas` devuelva su clave, con elementos `{bajo, alto, idx|idx_ini, nombre?}` o `{serie}`.
