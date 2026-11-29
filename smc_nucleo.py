@@ -214,13 +214,29 @@ def detectar(df, tf="M15", cfg=None):
             s = inicio + int(np.argmax(h[inicio:t + 1]))
             precio_s = h[s]
             nombre_fuerte, nombre_debil = "strong_high", "weak_low"
-        nivel = ref["precio"] if ref is not None else fuerte["precio"]
-        eventos.append({"tipo": tipo, "dir": d, "idx": t, "nivel": float(nivel),
-                        "idx_nivel": int(ref["idx"] if ref is not None else fuerte["idx"])})
+        # Extremo roto: el weak point (BOS de continuación) o el strong point anterior (CDC o cambio de sentido)
+        roto = ref if ref is not None else fuerte
+        eventos.append({"tipo": tipo, "dir": d, "idx": t, "nivel": float(roto["precio"]),
+                        "idx_nivel": int(roto["idx"])})
+        # Todo quiebre deja un Strong (origen del tramo) y un Weak (el extremo que se acaba de romper)
         puntos.append({"tipo": nombre_fuerte, "idx": int(s), "precio": float(precio_s), "conocido_en": t})
-        if ref is not None and tipo == "BOS":
-            puntos.append({"tipo": nombre_debil, "idx": int(ref["idx"]),
-                           "precio": float(ref["precio"]), "conocido_en": t})
+        puntos.append({"tipo": nombre_debil, "idx": int(roto["idx"]), "precio": float(roto["precio"]),
+                       "conocido_en": t})
+
+        # --- TR nuevo, del strong point al extremo de la vela de ruptura. El anterior se archiva con su
+        # vela de cierre; si lo cierra un CDC queda 'establecido'.
+        if tr is not None:
+            tr["idx_fin"], tr["cerrado_por"] = t, tipo
+            if tipo == "CDC":
+                tr["estado"] = "establecido"
+            trs.append(tr)
+        tr = {"dir": d, "idx_ini": int(s), "idx_bos": t, "estado": "en_formacion",
+              "bajo": float(precio_s if d == 1 else l[t]),
+              "alto": float(h[t] if d == 1 else precio_s),
+              "idx_fin": None, "cerrado_por": None,
+              # Profundidad del retroceso (% del TR hacia el strong point). Es un dato, no un filtro.
+              "retroceso_pct": 0.0,          # desde el último extremo
+              "retroceso_max_pct": 0.0}      # el mayor de toda la vida del TR
 
         # --- OBs (Extremo y, si corresponde, Decisional)
         if d == 1:
@@ -235,7 +251,11 @@ def detectar(df, tf="M15", cfg=None):
             r1 = any(z["idx_ob"] - cfg["R1_VENTANA"] <= i <= z["idx_ob"] for i in lgs_lado)
             medio = (z["alto"] + z["bajo"]) / 2.0
             entrada = medio if cfg["ENTRADA"] == "50" else (z["alto"] if d == 1 else z["bajo"])
+            # Premium/descuento: contra el TR vigente en la vela de nacimiento, con extremos congelados
+            tr_nac = {"bajo": tr["bajo"], "alto": tr["alto"]}
+            pos = posicion_en_tr(medio, tr_nac)
             z.update({
+                "tr_nac": tr_nac, "pos_tr": pos, "etiqueta_pd": clasificar_pd(pos),
                 "id": f"{tf}-{'C' if d == 1 else 'V'}-{z['tipo'][:3]}-{z['idx_ob']}",
                 "tf": tf, "dir": "COMPRA" if d == 1 else "VENTA", "signo": d,
                 "idx_creacion": t, "evento": tipo, "atr": float(atr[t]),
@@ -254,14 +274,6 @@ def detectar(df, tf="M15", cfg=None):
                     break
             zonas.append(z)
 
-        # --- TR nuevo (el anterior se archiva; un CDC lo deja 'establecido')
-        if tr is not None:
-            if tipo == "CDC":
-                tr["estado"] = "establecido"
-            trs.append(tr)
-        tr = {"dir": d, "idx_ini": int(s), "idx_bos": t, "estado": "en_formacion",
-              "bajo": float(precio_s if d == 1 else l[t]),
-              "alto": float(h[t] if d == 1 else precio_s)}
         bias = d
         fuerte = {"idx": int(s), "precio": float(precio_s)}
         lg_desde["alto"] = lg_desde["bajo"] = False
@@ -365,12 +377,17 @@ def detectar(df, tf="M15", cfg=None):
             elif rompe_bajo:
                 registrar_ruptura(-1, "BOS", t, ref_bajo)
 
-        # ---- 4. El TR activo se extiende mientras haga nuevos extremos
+        # ---- 4. El TR activo se extiende mientras haga nuevos extremos; si no, se mide el retroceso
         if tr is not None and tr["idx_bos"] < t:
             if tr["dir"] == 1 and h[t] > tr["alto"]:
-                tr["alto"] = float(h[t])
+                tr["alto"], tr["retroceso_pct"] = float(h[t]), 0.0
             elif tr["dir"] == -1 and l[t] < tr["bajo"]:
-                tr["bajo"] = float(l[t])
+                tr["bajo"], tr["retroceso_pct"] = float(l[t]), 0.0
+            elif tr["alto"] > tr["bajo"]:
+                fondo_retroceso = (tr["alto"] - l[t]) if tr["dir"] == 1 else (h[t] - tr["bajo"])
+                pct = float(fondo_retroceso / (tr["alto"] - tr["bajo"]) * 100.0)
+                tr["retroceso_pct"] = max(tr["retroceso_pct"], pct)
+                tr["retroceso_max_pct"] = max(tr["retroceso_max_pct"], pct)
 
         # ---- 5. Máquina de estados de las zonas
         for z in zonas:
@@ -507,7 +524,6 @@ def analizar(dfs, cfg=None):
         z["sesgo_h1"] = res["H1"]["sesgo"] if "H1" in res else "rango"
         z["sesgo_h4"] = res["H4"]["sesgo"] if "H4" in res else "rango"
         z["contra"] = contra_sesgo(z)
-        z["pos_tr"] = posicion_en_tr(z["medio"], m15["tr_trabajo"])
     return res
 
 
@@ -518,12 +534,12 @@ def contra_sesgo(z):
 
 
 def clasificar_pd(pos):
-    """Texto de premium/descuento de una posición % dentro del TR de trabajo."""
+    """Etiqueta de una posición % dentro de un TR: menos de 50 = descuento; 50 o más = premium."""
     if pos is None:
-        return "sin TR de trabajo"
+        return "sin TR"
     if pos < 0 or pos > 100:
-        return "fuera del TR de trabajo"
-    return f"{'descuento' if pos < 50 else 'premium'} {pos:.0f}% del TR"
+        return "fuera TR"
+    return "descuento" if pos < 50 else "premium"
 
 
 def candidatas(res_tf, precio, k=None, sin_solape=False):

@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+La especificación vigente está en ESPECIFICACION_SMC.md; manda sobre el código actual.
+
 ## Overview
 
 Quantitative "Smart Money Concepts" (SMC) backtest/report bot for Deriv synthetic indices (V75 = `R_75`, `BOOM500`, `BOOM1000`). Each `reporte_*.py` script downloads 5000 15‑min candles from the Deriv API, detects Order Blocks (OB) after a break of structure, backtests them, renders a Plotly chart, and sends the stats + image to Telegram. Code, comments and output are in Spanish.

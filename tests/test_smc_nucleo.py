@@ -317,6 +317,106 @@ def test_etiquetas_de_estructura_ll_lh_en_el_espejo():
 
 
 # ---------------------------------------------------------------------------
+# ESPECIFICACION_SMC.md, Bloque 1 (filas 1 a 10)
+# ---------------------------------------------------------------------------
+CON_CDC = CDC_BASE + [(48.5, 51, 47, 48), (48, 48.2, 30, 31), (31, 31.5, 18, 19)]        # CDC bajista en idx12
+SIN_LG = CDC_BASE + [(48.5, 49.5, 47, 48), (48, 48.2, 30, 31), (31, 31.5, 18, 19)]       # BOS bajista en idx12
+# LG del high en idx10, BOS alcista en idx12 (borra ese LG) y cierre bajo el nuevo strong low (45) en idx13
+LG_ANTES_DEL_BOS = CDC_BASE + [(48.5, 51, 47, 48), (48, 48.5, 45, 46), (46, 55, 45.5, 54), (54, 54.2, 30, 31)]
+
+
+def puntos(res, desde=0):
+    return [(p["tipo"], p["idx"], p["precio"]) for p in res["puntos"] if p["conocido_en"] >= desde]
+
+
+def test_fila1_el_rango_verdadero_incluye_el_salto_desde_el_cierre_anterior():
+    r = smc.detectar(velas([(10, 11, 9, 10), (20, 21, 19, 20)]), "M15", {**CFG, "ATR_VENTANA": 1})
+    assert r["atr"][1] == pytest.approx(11.0)                # |21 - 10|, no alto - bajo = 2
+    assert smc.CONFIG["ATR_VENTANA"] == 14
+
+
+def test_filas2_y_3_pivote_mayor_se_confirma_a_las_4_velas_y_el_menor_a_las_2():
+    r = smc.detectar(serie_aleatoria(300), "M15")
+    assert r["pivotes"] and r["irls"]
+    assert {p["conocido_en"] - p["idx"] for p in r["pivotes"]} == {4}
+    assert {p["conocido_en"] - p["idx"] for p in r["irls"]} == {2}
+
+
+def test_fila5_bos_de_continuacion_deja_strong_low_y_weak_high():
+    r = smc.detectar(velas(BASE_IMPULSO), "M15", CFG)
+    assert puntos(r) == [("strong_low", 4, 22.0), ("weak_high", 1, 45.0)]
+
+
+@pytest.mark.parametrize("lista,tipo,strong", [(CON_CDC, "CDC", ("strong_high", 10, 51.0)),
+                                               (SIN_LG, "BOS", ("strong_high", 8, 50.0))])
+def test_fila5_al_cambiar_de_sentido_el_strong_roto_queda_como_weak(lista, tipo, strong):
+    r = smc.detectar(velas(lista), "M15", CFG)
+    assert r["eventos"][-1]["tipo"] == tipo and r["eventos"][-1]["dir"] == -1
+    assert puntos(r, desde=12) == [strong, ("weak_low", 4, 22.0)]
+
+
+def test_fila5_cambio_de_sentido_en_el_espejo_deja_strong_low_y_weak_high():
+    r = smc.detectar(espejo(velas(CON_CDC)), "M15", CFG)
+    assert [t for t, _, _ in puntos(r, desde=12)] == ["strong_low", "weak_high"]
+    assert puntos(r, desde=12)[1][2] == pytest.approx(78.0)   # el antiguo strong high (100 - 22)
+
+
+def test_fila8_un_lg_anterior_al_ultimo_bos_no_sirve_para_el_cdc():
+    r = smc.detectar(velas(LG_ANTES_DEL_BOS), "M15", CFG)
+    assert [e["idx"] for e in tipos(r, "LG") if e["lado"] == "alto"] == [10]
+    assert [(e["idx"], e["dir"]) for e in tipos(r, "BOS")] == [(8, 1), (12, 1), (13, -1)]
+    assert tipos(r, "CDC") == []
+
+
+def test_fila9_el_tr_cerrado_por_un_cdc_queda_establecido_y_guarda_su_vela_de_fin():
+    r = smc.detectar(velas(CON_CDC), "M15", CFG)
+    tw = r["tr_trabajo"]
+    assert (tw["estado"], tw["idx_bos"], tw["idx_fin"], tw["cerrado_por"]) == ("establecido", 8, 12, "CDC")
+    assert r["tr"]["idx_fin"] is None and r["tr"]["cerrado_por"] is None        # el vigente sigue abierto
+    assert (r["tr"]["bajo"], r["tr"]["alto"]) == (18.0, 51.0)    # del strong point al extremo de la ruptura
+
+
+def test_fila9_un_tr_cerrado_por_bos_no_queda_establecido():
+    r = smc.detectar(velas(LG_ANTES_DEL_BOS), "M15", CFG)
+    assert [(x["idx_fin"], x["cerrado_por"], x["estado"]) for x in r["trs"]] == [
+        (12, "BOS", "en_formacion"), (13, "BOS", "en_formacion")]
+    assert r["tr_trabajo"] is None
+
+
+def test_fila9_pasar_el_50_no_termina_el_tr_y_el_retroceso_se_guarda_como_dato():
+    retroceso = BASE_IMPULSO + [(49.5, 49.8, 30, 31)]            # (50 - 30) / (50 - 22) = 71%
+    r = smc.detectar(velas(retroceso), "M15", CFG)
+    assert r["trs"] == [] and r["tr"]["idx_bos"] == 8
+    assert (r["tr"]["bajo"], r["tr"]["alto"]) == (22.0, 50.0)     # un retroceso no mueve ni crea TR
+    assert r["tr"]["retroceso_pct"] == r["tr"]["retroceso_max_pct"] == pytest.approx(20 / 28 * 100)
+    r = smc.detectar(velas(retroceso + [(31, 53, 30.9, 49)]), "M15", CFG)       # nuevo extremo (solo mecha)
+    assert r["tr"]["idx_bos"] == 8 and r["tr"]["alto"] == 53.0 and r["tr"]["retroceso_pct"] == 0.0
+    assert r["tr"]["retroceso_max_pct"] == pytest.approx(20 / 28 * 100)
+
+
+def test_fila10_zona_de_bos_se_mide_contra_su_tr_con_extremos_congelados():
+    esperado = (26.4 - 22) / (50 - 22) * 100                     # TR 22-50 en la vela de nacimiento
+    for lista in (BASE_IMPULSO, BASE_IMPULSO + [(49.5, 80, 49, 79)], CON_CDC):
+        r = smc.detectar(velas(lista), "M15", CFG)
+        z = next(z for z in r["zonas"] if z["idx_creacion"] == 8)
+        assert z["tr_nac"] == {"bajo": 22.0, "alto": 50.0}
+        assert z["pos_tr"] == pytest.approx(esperado) and z["etiqueta_pd"] == "descuento"
+
+
+def test_fila10_zona_de_cdc_se_mide_contra_el_tr_nuevo():
+    r = smc.detectar(velas(CON_CDC), "M15", CFG)
+    z = next(z for z in r["zonas"] if z["evento"] == "CDC")
+    assert (z["dir"], z["bajo"], z["alto"]) == ("VENTA", 48.5, 51.0)
+    assert z["tr_nac"] == {"bajo": 18.0, "alto": 51.0}           # no el TR 22-51 que cierra el CDC
+    assert z["pos_tr"] == pytest.approx((49.75 - 18) / (51 - 18) * 100) and z["etiqueta_pd"] == "premium"
+
+
+def test_fila10_ejemplo_de_la_especificacion():
+    pos = smc.posicion_en_tr((5005 + 5025) / 2, {"bajo": 5000.0, "alto": 5215.0})
+    assert round(pos) == 7 and smc.clasificar_pd(pos) == "descuento"
+
+
+# ---------------------------------------------------------------------------
 # Liquidez: TP1 / TP final
 # ---------------------------------------------------------------------------
 def test_tp1_es_la_irl_a_favor_y_tp_final_el_maximo_del_dia_anterior():
@@ -369,11 +469,16 @@ def _foto(res, t):
         hist = [(i, e) for i, e in z["historial"] if i <= t]
         estaticos = {k: z[k] for k in ("id", "tipo", "dir", "idx_ob", "idx_creacion", "bajo", "alto",
                                        "medio", "cuerpo_bajo", "cuerpo_alto", "entrada", "evento",
-                                       "r1", "r2", "mecha_poi", "atr", "idx_fuerte")}
+                                       "r1", "r2", "mecha_poi", "atr", "idx_fuerte",
+                                       "tr_nac", "pos_tr", "etiqueta_pd")}
         r3 = z["r3_idx"] if (z["r3_idx"] is not None and z["r3_idx"] <= t) else None
         zonas.append((estaticos, hist, r3))
+    todos_tr = res["trs"] + ([res["tr"]] if res["tr"] is not None else [])
     return {
         "zonas": zonas,
+        # TR ya cerrados en t: idénticos en todo. TR vigente en t: mismo origen (sus extremos siguen vivos)
+        "trs_cerrados": [x for x in res["trs"] if x["idx_fin"] <= t],
+        "trs_origen": [(x["dir"], x["idx_ini"], x["idx_bos"]) for x in todos_tr if x["idx_bos"] <= t],
         "eventos": [e for e in res["eventos"] if e["idx"] <= t],
         "pivotes": [p for p in res["pivotes"] if p["conocido_en"] <= t],
         "eqs": [e for e in res["eqs"] if e["conocido_en"] <= t],
