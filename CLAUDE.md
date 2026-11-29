@@ -78,3 +78,19 @@ Reporte de zonas vivas (OB Extremo/Decisional) con fichas de verificación para 
   - `smt`: marca sobre una zona M15 dibujada que va contra el sesgo H1 y está totalmente dentro de un POI H1 vivo de dirección opuesta.
   - **Variable `SMC_CAPAS` en GitHub**: `bot_smc.yml` la lee de `vars.SMC_CAPAS` (variable de repositorio, vacía por defecto). Crear: repositorio → Settings → Secrets and variables → Actions → pestaña Variables → New repository variable → Name `SMC_CAPAS`, Value p. ej. `fvg,eqhl` → Add variable. Para apagarlas, vaciar o borrar la variable.
 - Local en Windows: el script fuerza UTF-8 en la salida (la consola cp1252 rompe con emojis). El `.venv` local es entorno de desarrollo y usa `plotly>=6` + `kaleido>=1` (kaleido 1.x necesita Chrome); **no alinearlo con el CI** (`plotly<6` + `kaleido==0.2.1`) porque en Windows `kaleido==0.2.1` se cuelga al exportar cualquier figura (visto con Python 3.10 y 3.14). Instalar con `uv pip install "plotly>=6,<7" "kaleido>=1,<2"` (cerrar antes procesos kaleido colgados, que bloquean archivos). El CI en Linux no se ha probado con esta rama.
+
+## Visor del laboratorio (`laboratorio/lab_visor.py`, sección 5 de la especificación)
+
+Vista de 52 días con todos los indicadores como capas. Aquí se dibuja lo de cada bloque mientras el Lite no se toque (se unificará en el Bloque 5). Solo dibuja: las reglas están en `smc_nucleo.py`.
+
+```
+python laboratorio/lab_visor.py --simbolo BOOM500 [--hasta "2026-11-09 12:00"] [--png] [--actualizar] [--max-capa N]
+```
+
+- Datos: últimas 5000 velas M15 de la caché del laboratorio; H1/H4/D1 derivadas y recortadas a 1250/312/52 (`CONFIG_VISOR["VENTANAS"]`, no toca `smc.CONFIG`). `--hasta` (UTC) deja solo velas **cerradas** hasta ese instante. `--actualizar` corre antes `lab_datos` (modifica la caché: añade lo nuevo y recorta a 12 meses).
+- Salida en `laboratorio/visor/` (ignorada por git): `visor_{simbolo}.html` (autocontenido, 5000 velas; clic en la leyenda apaga/enciende, doble clic aísla; tabla ordenable de zonas vivas y mitigadas, donde van «pos. X %» y «prof. X %») y con `--png` la imagen de las últimas 800 velas (necesita Chrome/kaleido).
+- `--max-capa N` (4; 0 = sin tope) limita FVG, EQH/EQL, IRL/ERL, albercas, inducement y SMT. Las zonas OB no tienen tope; CDC muestra los últimos 4 y Strong/Weak los últimos 6 (con 0, todos).
+- Capas: registro `REGISTRO` (nombre, estado por defecto, color, función, clave). Encendidas: zonas vivas, TR de trabajo + 50 %, CDC y pastillas R1–R4. Una función que devuelve `None` = indicador sin implementar: la capa no aparece. Las de la Fase 3 (y EMAs, figuras) aparecen solas cuando `smc.calcular_capas` devuelva su clave, con elementos `{bajo, alto, idx|idx_ini, nombre?}` o `{serie}`.
+- Zonas vivas = `fresca` y `tocada` (no `en_formacion`), numeradas COMPRA primero y VENTA después por cercanía; el eje Y no se estira (flecha con rango y distancia %). Las pastillas van en su vela exacta; en el PNG las cercanas se juntan en un rótulo.
+- Hasta el Bloque 2b el núcleo sigue marcando `vencida` por edad (`CONFIG["EDAD_MAX"]`) y no ignora las primeras ~100 velas de la ventana: el visor muestra lo que hace el núcleo.
+- Tests: `tests/test_lab_visor.py`.

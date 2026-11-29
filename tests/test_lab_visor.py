@@ -1,0 +1,277 @@
+"""Tests del visor del laboratorio (sección 5 de la especificación; sin red ni kaleido)."""
+import copy
+import os
+import sys
+
+import pandas as pd
+import pytest
+
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, RAIZ)
+sys.path.insert(0, os.path.join(RAIZ, "laboratorio"))
+import lab_datos  # noqa: E402
+import lab_visor as visor  # noqa: E402
+import smc_nucleo as smc  # noqa: E402
+from test_smc_nucleo import BASE_IMPULSO, CFG, FRESCA, serie_aleatoria, velas  # noqa: E402
+
+ENCENDIDAS = ("Zonas vivas M15", "TR de trabajo + 50%", "CDC", "Reglas R1–R4")
+APAGADAS = ("Zonas mitigadas", "TR en formación", "Strong / Weak", "Zonas H1", "Zonas H4", "FVG", "EQH / EQL",
+            "IRL / ERL", "Albercas", "Inducement", "SMT", "EMAs 7 / 50 / 200", "Trendline de liquidez", "Wick POI",
+            "FVG invertido", "Ruptura falsa", "Figuras")
+SIN_IMPLEMENTAR = ("EMAs 7 / 50 / 200", "Trendline de liquidez", "Wick POI", "FVG invertido", "Ruptura falsa",
+                   "Figuras")
+
+
+@pytest.fixture(scope="module")
+def m15():
+    return serie_aleatoria(6000, seed=3)            # 62 días: más que la ventana del visor
+
+
+@pytest.fixture(scope="module")
+def mundo(m15):
+    dfs, t_fin = visor.preparar(m15)
+    res, elementos = visor.analizar(dfs)
+    return dfs, res, elementos, t_fin
+
+
+def _figura(mundo, **kw):
+    dfs, res, elementos, _ = mundo
+    kw.setdefault("n_velas", len(dfs["M15"]))
+    return visor.figura(dfs, res, elementos, "t", **kw)
+
+
+def _leyenda(fig):
+    return {t.legendgroup: t for t in fig.data if t.showlegend}
+
+
+def _de_capa(fig, nombre):
+    return [t for t in fig.data if t.legendgroup == nombre and not t.showlegend]
+
+
+def _textos(fig):
+    return [str(x) for t in fig.data if getattr(t, "text", None) is not None
+            for x in ([t.text] if isinstance(t.text, str) else t.text)]
+
+
+# ---------------------------------------------------------------------------
+# Datos y --hasta
+# ---------------------------------------------------------------------------
+def test_ventanas_de_52_dias_sin_tocar_la_config_compartida(m15):
+    antes = copy.deepcopy(smc.CONFIG)
+    dfs, t_fin = visor.preparar(m15)
+    visor.analizar(dfs)
+    assert {tf: len(d) for tf, d in dfs.items()} == {"M15": 5000, "H1": 1250, "H4": 312, "D1": 52}
+    assert t_fin == m15.index[-1] + visor.VELA and smc.CONFIG == antes
+
+
+@pytest.mark.parametrize("minutos", [0, 7, 15])
+def test_hasta_solo_deja_velas_cerradas_hasta_t(m15, minutos):
+    hasta = m15.index[5500] + pd.Timedelta(minutes=minutos)
+    dfs, t_fin = visor.preparar(m15, hasta)
+    for tf, d in dfs.items():
+        assert (d.index + visor.DURACION[tf] <= hasta).all(), tf
+    assert dfs["M15"].index[-1] == m15.index[5500 if minutos == 15 else 5499]
+    assert t_fin <= hasta
+
+
+def test_hasta_lo_posterior_no_cambia_nada_del_visor(m15):
+    hasta = m15.index[5400]
+    roto = m15.copy()
+    roto.loc[roto.index >= hasta] = roto.loc[roto.index >= hasta] * 3        # el futuro, irreconocible
+    salidas = []
+    for datos in (m15, roto):
+        dfs, _ = visor.preparar(datos, hasta)
+        res, elementos = visor.analizar(dfs)
+        precio = float(dfs["M15"]["close"].iloc[-1])
+        fig = visor.figura(dfs, res, elementos, "t", len(dfs["M15"]))
+        salidas.append((fig.to_json(), visor.filas_panel(res, elementos, precio)))
+    assert salidas[0] == salidas[1]
+
+
+@pytest.fixture
+def entorno(m15, monkeypatch, tmp_path):
+    """principal() sin red, sin caché real y escribiendo en una carpeta temporal."""
+    monkeypatch.setattr(lab_datos, "cargar", lambda simbolo: m15)
+    monkeypatch.setattr(visor, "DIR_VISOR", str(tmp_path))
+    vistos = []
+    original = smc.analizar
+    monkeypatch.setattr(smc, "analizar", lambda dfs, cfg=None: (vistos.append(dfs), original(dfs, cfg))[1])
+    return tmp_path, vistos
+
+
+def test_el_visor_con_hasta_solo_entrega_al_nucleo_velas_hasta_t(entorno):
+    carpeta, vistos = entorno
+    hasta = serie_aleatoria(6000, seed=3).index[5300]
+    visor.principal(["--hasta", f"{hasta:%Y-%m-%d %H:%M}"])
+    assert len(vistos) == 1
+    for tf, d in vistos[0].items():
+        assert d.index[-1] + visor.DURACION[tf] <= hasta, tf
+    pagina = (carpeta / "visor_BOOM500.html").read_text(encoding="utf-8")
+    assert f"hasta {hasta:%Y-%m-%d %H:%M} UTC" in pagina and 'id="zonas"' in pagina
+
+
+def test_hasta_anterior_a_los_datos_es_un_error_claro(entorno):
+    with pytest.raises(SystemExit, match="No hay velas"):
+        visor.principal(["--hasta", "2000-01-01"])
+
+
+def test_png_son_las_ultimas_800_velas(entorno, monkeypatch):
+    imagenes = []
+    monkeypatch.setattr(visor, "exportar_png", lambda fig, ruta, t: imagenes.append((fig, ruta)))
+    salidas = visor.principal(["--png"])
+    fig, ruta = imagenes[0]
+    assert len(fig.data[0].x) == 800 and ruta.endswith("visor_BOOM500.png") and salidas[-1] == ruta
+
+
+def test_actualizar_descarga_antes_de_leer_la_cache(entorno, monkeypatch):
+    orden = []
+
+    async def falso(simbolo):
+        orden.append(("actualizar", simbolo))
+
+    leer = lab_datos.cargar
+    monkeypatch.setattr(lab_datos, "actualizar", falso)
+    monkeypatch.setattr(lab_datos, "cargar", lambda s: (orden.append(("cargar", s)), leer(s))[1])
+    visor.principal(["--actualizar"])
+    assert orden == [("actualizar", "BOOM500"), ("cargar", "BOOM500")]
+    orden.clear()
+    visor.principal([])
+    assert orden == [("cargar", "BOOM500")]
+
+
+# ---------------------------------------------------------------------------
+# Registro de capas
+# ---------------------------------------------------------------------------
+def test_cada_capa_del_registro_declara_su_estado_por_defecto():
+    assert all(isinstance(c.por_defecto, bool) and c.nombre and callable(c.dibujar) for c in visor.REGISTRO)
+    assert [c.nombre for c in visor.REGISTRO] == list(ENCENDIDAS + APAGADAS)          # tabla 6.4
+    assert tuple(c.nombre for c in visor.REGISTRO if c.por_defecto) == ENCENDIDAS
+
+
+def test_las_capas_salen_con_su_estado_y_las_no_implementadas_se_omiten(mundo):
+    fig = _figura(mundo)
+    leyenda = _leyenda(fig)
+    assert set(leyenda) == set(ENCENDIDAS + APAGADAS) - set(SIN_IMPLEMENTAR)
+    for nombre, entrada in leyenda.items():
+        esperado = True if nombre in ENCENDIDAS else "legendonly"
+        assert entrada.visible == esperado, nombre
+        assert all(t.visible == esperado for t in _de_capa(fig, nombre)), nombre
+    assert fig.layout.legend.groupclick == "togglegroup"
+
+
+def test_una_capa_futura_aparece_sola_cuando_el_nucleo_la_entrega(mundo):
+    dfs, res, elementos, t_fin = mundo
+    precio = float(dfs["M15"]["close"].iloc[-1])
+    nuevos = dict(elementos, wick_poi=[{"bajo": precio - 2, "alto": precio - 1, "idx": 4900, "nombre": "WICK"}],
+                  emas=[{"serie": dfs["M15"]["close"].to_numpy()}])
+    fig = _figura((dfs, res, nuevos, t_fin))
+    leyenda = _leyenda(fig)
+    for nombre in ("Wick POI", "EMAs 7 / 50 / 200"):
+        assert leyenda[nombre].visible == "legendonly" and _de_capa(fig, nombre)
+    assert "WICK" in _textos(fig) and "Figuras" not in leyenda
+
+
+def test_max_capa_limita_las_capas_opcionales_pero_no_las_zonas(mundo):
+    def contar(fig, capa):
+        return int(_leyenda(fig)[capa].name.rsplit("(", 1)[1].rstrip(")"))
+
+    cuatro, sin_tope = _figura(mundo), _figura(mundo, max_capa=0)
+    assert contar(cuatro, "FVG") == 4 < contar(sin_tope, "FVG")
+    assert contar(cuatro, "CDC") <= 4 <= contar(sin_tope, "CDC")
+    assert contar(cuatro, "Zonas vivas M15") == contar(sin_tope, "Zonas vivas M15") > 0
+    assert contar(_figura(mundo, max_capa=1), "FVG") == 1
+    with pytest.raises(SystemExit):
+        visor.leer_argumentos(["--max-capa", "-1"])
+    assert visor.leer_argumentos([]).max_capa == 4
+
+
+# ---------------------------------------------------------------------------
+# Dibujo
+# ---------------------------------------------------------------------------
+def _a_mano(extra):
+    df = velas(BASE_IMPULSO + extra)
+    dfs = {"M15": df, "H1": df, "H4": df, "D1": df}
+    return dfs, smc.analizar(dfs, CFG), {}, None
+
+
+def test_zona_fresca_relleno_fuerte_tocada_tenue_y_etiqueta_con_estado():
+    rellenos = {}
+    for estado, extra in (("fresca", FRESCA), ("tocada", FRESCA + [(35.5, 36, 29, 31)])):
+        mundo = _a_mano(extra)
+        fig = _figura(mundo)
+        z = next(z for z in mundo[1]["M15"]["zonas"] if z["estado"] == estado)
+        caja = next(t for t in _de_capa(fig, "Zonas vivas M15") if t.fill == "toself")
+        rellenos[estado] = float(caja.fillcolor.rsplit(",", 1)[1].rstrip(")"))
+        assert any(x.startswith(f"1 · EXT {z['puntaje']}/4 · {estado}") for x in _textos(fig))
+        assert caja.line.dash == "solid" and max(caja.x) > mundo[0]["M15"].index[-1].strftime(visor.FMT)
+    assert rellenos["fresca"] > rellenos["tocada"]
+
+
+def test_zona_mitigada_va_en_su_capa_y_termina_en_la_vela_de_mitigacion():
+    mundo = _a_mano(FRESCA + [(35.5, 36, 29, 31), (31, 31.5, 26, 27), (27, 30, 26.5, 29)])
+    fig = _figura(mundo)
+    assert not _de_capa(fig, "Zonas vivas M15")
+    (caja,) = _de_capa(fig, "Zonas mitigadas")
+    index = mundo[0]["M15"].index
+    assert max(x for x in caja.x if x) == index[13].strftime(visor.FMT)         # idx13: llega al 50 %
+    assert caja.line.dash == "dot" and caja.fill is None
+
+
+def test_las_pastillas_estan_en_la_vela_donde_ocurre_cada_regla(mundo):
+    dfs, res, elementos, _ = mundo
+    v = visor.Vista(dfs, res, elementos, len(dfs["M15"]), 4, 0)
+    por_texto = {texto: (i, y) for i, y, _, texto, _ in visor.pastillas(v)}
+    assert v.vivas
+    for n, z in v.vivas:
+        esperadas = {"R2": z["idx_creacion"], "R4": v.n - 1}
+        if z["r1"]:
+            esperadas["R1"] = z["r1_lg"]["idx"]
+        if z["r3"]:
+            esperadas["R3"] = z["r3_pivote"]["idx"]
+        assert {t.split("·")[1]: i for t, (i, _) in por_texto.items() if t.split("·")[0] == str(n)} == esperadas
+    fig = _figura(mundo)
+    marcadas = [t for t in _de_capa(fig, "Reglas R1–R4") if t.mode == "markers+text"]
+    assert sum(t.text[0].count("·R") for t in marcadas) == len(por_texto)       # ninguna se pierde al agrupar
+    assert "R1 barrió liquidez" in fig.layout.annotations[0].text
+
+
+def test_el_eje_y_no_se_estira_y_las_zonas_fuera_van_con_flecha(mundo):
+    dfs, res, elementos, _ = mundo
+    fig = _figura(mundo, n_velas=100)
+    ultimas = dfs["M15"].iloc[-100:]
+    y0, y1 = fig.layout.yaxis.range
+    holgura = (ultimas["high"].max() - ultimas["low"].min()) * 0.05
+    assert ultimas["low"].min() - holgura < y0 and y1 < ultimas["high"].max() + holgura
+    flechas = [t for t in fig.data if t.type == "scatter" and t.marker.symbol in
+               ("triangle-up", "triangle-down")]
+    assert flechas and all(y0 < t.y[0] < y1 and "%" in t.text[0] for t in flechas)
+
+
+def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
+    fig = _figura(mundo)
+    m15 = mundo[1]["M15"]
+    cerrados = [t for t in m15["trs"] if t["estado"] == "establecido"]
+    cajas = [t for t in _de_capa(fig, "TR de trabajo + 50%") if t.hoverinfo == "text" and "cerrado" in str(t.text)]
+    assert len(cajas) == len(cerrados) > 0
+    assert [max(c.x) for c in cajas] == [m15["index"][t["idx_fin"]].strftime(visor.FMT) for t in cerrados]
+
+
+def test_panel_una_fila_por_zona_viva_o_mitigada_con_porcentajes_rotulados(mundo):
+    dfs, res, elementos, _ = mundo
+    filas = visor.filas_panel(res, elementos, float(dfs["M15"]["close"].iloc[-1]))
+    estados = [z["estado"] for z in res["M15"]["zonas"]]
+    assert len(filas) == sum(estados.count(e) for e in ("fresca", "tocada", "mitigada")) > 0
+    columnas = {c: i for i, c in enumerate(visor.COLUMNAS_PANEL)}
+    for fila in filas:
+        assert len(fila) == len(visor.COLUMNAS_PANEL)
+        assert fila[columnas["Posición en el TR"]][0].startswith(("pos. ", "—"))
+        prof = fila[columnas["Profundidad"]][0]
+        assert prof.startswith("prof. ") if fila[columnas["Tipo"]][0] == "Decisional" else prof == "—"
+    html = visor.panel(filas)
+    assert html.count("<tr>") == len(filas) + 1 and "pos. " in html
+
+
+def test_sin_tp_ni_ifc_y_sin_porcentajes_de_zona_en_el_grafico(mundo):
+    textos = _textos(_figura(mundo, max_capa=0))
+    assert textos and not any("TP" in x or "IFC" in x or "pos." in x or "prof." in x for x in textos)
