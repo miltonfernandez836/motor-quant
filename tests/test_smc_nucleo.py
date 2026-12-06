@@ -342,23 +342,76 @@ def test_filas2_y_3_pivote_mayor_se_confirma_a_las_4_velas_y_el_menor_a_las_2():
     assert {p["conocido_en"] - p["idx"] for p in r["irls"]} == {2}
 
 
-def test_fila5_bos_de_continuacion_deja_strong_low_y_weak_high():
+def weaks(res):
+    """Registros del weak: (tipo, idx del extremo, precio, vela en que nace el tramo, vela en que termina)."""
+    return [(p["tipo"], p["idx"], p["precio"], p["conocido_en"], p["idx_fin"])
+            for p in res["puntos"] if p["tipo"].startswith("weak")]
+
+
+def weak_en(res, t):
+    """El weak vigente en la vela t (idx, precio) reconstruido solo con sus pasos <= t; None si no hay."""
+    for p in reversed(res["puntos"]):
+        if p["tipo"].startswith("weak") and p["conocido_en"] <= t and (p["idx_fin"] is None or p["idx_fin"] > t):
+            pasos = [x for x in p["pasos"] if x[0] <= t]
+            return p["tipo"], pasos[-1][1], pasos[-1][2]
+    return None
+
+
+def test_fila5_alza_strong_low_y_weak_high_es_el_maximo_actual_del_movimiento():
     r = smc.detectar(velas(BASE_IMPULSO), "M15", CFG)
-    assert puntos(r) == [("strong_low", 4, 22.0), ("weak_high", 1, 45.0)]
+    # el BOS rompe el pivote 45 (idx1), pero el weak es el techo actual: el máximo 50 de la vela del BOS
+    assert puntos(r) == [("strong_low", 4, 22.0), ("weak_high", 8, 50.0)]
+    assert weaks(r) == [("weak_high", 8, 50.0, 8, None)]
+
+
+def test_fila5_el_weak_sigue_al_extremo_en_vivo_y_solo_hay_una_pareja_vigente():
+    lista = BASE_IMPULSO + [(49.5, 52, 49, 51), (51, 51.5, 50, 50.5), (50.5, 55, 50, 54), (54, 54.5, 52, 53)]
+    r = smc.detectar(velas(lista), "M15", CFG)
+    (w,) = [p for p in r["puntos"] if p["tipo"].startswith("weak")]
+    assert (w["tipo"], w["idx"], w["precio"], w["idx_fin"]) == ("weak_high", 11, 55.0, None)
+    assert [(i, pr) for _, i, pr in w["pasos"]] == [(8, 50.0), (9, 52.0), (11, 55.0)]   # solo los extremos nuevos
+    assert puntos(r)[0] == ("strong_low", 4, 22.0)                                        # el strong no cambia
 
 
 @pytest.mark.parametrize("lista,tipo,strong", [(CON_CDC, "CDC", ("strong_high", 10, 51.0)),
                                                (SIN_LG, "BOS", ("strong_high", 8, 50.0))])
-def test_fila5_al_cambiar_de_sentido_el_strong_roto_queda_como_weak(lista, tipo, strong):
+def test_fila5_baja_al_cambiar_de_sentido_el_weak_es_el_minimo_actual_y_el_tramo_anterior_cierra(lista, tipo, strong):
     r = smc.detectar(velas(lista), "M15", CFG)
     assert r["eventos"][-1]["tipo"] == tipo and r["eventos"][-1]["dir"] == -1
-    assert puntos(r, desde=12) == [strong, ("weak_low", 4, 22.0)]
+    assert puntos(r, desde=12) == [strong, ("weak_low", 12, 18.0)]        # mínimo en vivo, no el strong roto (22)
+    alza, baja = weaks(r)
+    assert alza[0] == "weak_high" and alza[4] == 12                       # el tramo alcista termina en la vela del cambio
+    assert baja == ("weak_low", 12, 18.0, 12, None)                       # y solo el bajista queda vigente
 
 
 def test_fila5_cambio_de_sentido_en_el_espejo_deja_strong_low_y_weak_high():
     r = smc.detectar(espejo(velas(CON_CDC)), "M15", CFG)
     assert [t for t, _, _ in puntos(r, desde=12)] == ["strong_low", "weak_high"]
-    assert puntos(r, desde=12)[1][2] == pytest.approx(78.0)   # el antiguo strong high (100 - 22)
+    assert puntos(r, desde=12)[1] == ("weak_high", 12, pytest.approx(82.0))   # 100 - 18
+    bajista, alcista = weaks(r)
+    assert bajista[0] == "weak_low" and bajista[4] == 12 and alcista[4] is None
+
+
+def test_fila5_weak_en_t_solo_usa_velas_hasta_t_en_alza_y_en_baja():
+    """Casos armados a mano: el weak reconstruido en t con velas <= t es el mismo que con todas las velas."""
+    alza = BASE_IMPULSO + [(49.5, 52, 49, 51), (51, 51.5, 50, 50.5), (50.5, 55, 50, 54), (54, 54.5, 52, 53)]
+    for lista in (alza, CON_CDC, espejo(velas(CON_CDC)).values.tolist(), espejo(velas(alza)).values.tolist(),
+                  SIN_LG):
+        completo = smc.detectar(velas(lista), "M15", CFG)
+        for t in range(len(lista)):
+            parcial = smc.detectar(velas(lista[:t + 1]), "M15", CFG)
+            assert weak_en(parcial, t) == weak_en(completo, t), (t, lista[t])
+    # y a la baja el weak baja: espejo del alza
+    r = smc.detectar(espejo(velas(alza)), "M15", CFG)
+    (w,) = [p for p in r["puntos"] if p["tipo"].startswith("weak")]
+    assert (w["tipo"], w["idx"], w["precio"]) == ("weak_low", 11, pytest.approx(45.0))
+
+
+def test_las_erl_y_el_tp_final_siguen_usando_el_weak_anterior_el_nivel_roto():
+    """`puntos_erl` conserva la definición anterior (weak = el nivel roto) para no cambiar zonas ni ERL."""
+    r = smc.detectar(velas(BASE_IMPULSO), "M15", CFG)
+    assert [(p["tipo"], p["idx"], p["precio"]) for p in r["puntos_erl"]] == [("strong_low", 4, 22.0),
+                                                                           ("weak_high", 1, 45.0)]
 
 
 def test_fila8_un_lg_anterior_al_ultimo_bos_no_sirve_para_el_cdc():
@@ -643,6 +696,20 @@ def serie_aleatoria(n=900, seed=7):
     return pd.DataFrame({"open": o, "high": h, "low": l, "close": c}, index=idx)
 
 
+def _puntos_en(res, t):
+    """Strong conocidos en t y, de cada tramo de weak, lo que se sabía en t (nacimiento, fin y pasos <= t)."""
+    out = []
+    for p in res["puntos"]:
+        if p["conocido_en"] > t:
+            continue
+        if p["tipo"].startswith("weak"):
+            fin = p["idx_fin"] if p["idx_fin"] is not None and p["idx_fin"] <= t else None
+            out.append((p["tipo"], p["conocido_en"], fin, tuple(x for x in p["pasos"] if x[0] <= t)))
+        else:
+            out.append((p["tipo"], p["idx"], p["precio"], p["conocido_en"]))
+    return out
+
+
 def _foto(res, t):
     """Todo lo que debe ser conocido en la vela t, en forma comparable."""
     zonas = []
@@ -670,7 +737,8 @@ def _foto(res, t):
         "pivotes": [p for p in res["pivotes"] if p["conocido_en"] <= t],
         "eqs": [e for e in res["eqs"] if e["conocido_en"] <= t],
         "irls": [i for i in res["irls"] if i["conocido_en"] <= t],
-        "puntos": [p for p in res["puntos"] if p["conocido_en"] <= t],
+        "puntos": _puntos_en(res, t),
+        "puntos_erl": [p for p in res["puntos_erl"] if p["conocido_en"] <= t],
     }
 
 

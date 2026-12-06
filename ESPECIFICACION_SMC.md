@@ -105,11 +105,13 @@ Cada pivote mayor nuevo se etiqueta comparándolo con el anterior del mismo lado
 
 #### 5. Strong / Weak point
 - **Strong** = extremo de origen del último tramo (alza: el mínimo desde el que sube; baja: el máximo desde el que cae). Si se rompe con cierre, la tendencia cambia.
-- **Weak** = el extremo que acaba de romperse en la dirección del movimiento (alza: el máximo roto; baja: el mínimo roto).
+- **Weak** = el extremo **actual** del movimiento, el que el precio todavía no superó y se espera que busque o rompa (alza: el máximo actual; baja: el mínimo actual). Sigue al extremo en vivo: cada máximo nuevo (alza) o mínimo nuevo (baja) lo mueve. Solo usa velas ≤ t.
 - Ambos son un precio: la punta de la mecha de su vela.
-- Tras un quiebre alcista: `strong_low` + `weak_high`. Tras uno bajista: `strong_high` + `weak_low`.
+- Una sola pareja vigente: en alza `strong_low` + `weak_high`; en baja `strong_high` + `weak_low`. La pareja (el **tramo**) dura hasta el siguiente cambio de sentido (CDC o BOS contrario); ahí el weak del tramo anterior termina en la vela del cambio y nace el del nuevo (mínimo/máximo desde el strong nuevo hasta esa vela).
+- Sin escalera: de cada tramo se conserva un solo weak con su valor final (`pasos` guarda los movimientos solo para reconstruirlo en cualquier t). El strong no cambia: avanza con cada BOS.
+- Las ERL y el TP final siguen leyendo la definición anterior del weak (el nivel roto, `res["puntos_erl"]`) hasta que se decida si pasan al weak nuevo.
 - **Strong point ≠ ancla del TR.** Tras un BOS, el strong point pasa a ser el origen del **último tramo** (p. ej. un HL interno en 5 100): ahí nace el OB Extremo y un CDC se activa al perderlo (con LG previo). El **TR** conserva su propia **ancla**, el origen de la tendencia (5 000). Ver fila 9.
-- Dibujo: rombos morados, lleno = Strong, vacío = Weak (últimos 6).
+- Dibujo (visor, capa #5): líneas moradas desde la vela de origen hasta donde termina cada punto; solo la pareja vigente llega al borde derecho. Strong termina cuando lo reemplaza otro del mismo tipo o una vela cierra más allá; Weak, en la vela del cambio de sentido que cierra su tramo. Se muestran los últimos N puntos (`--max-capa`; 0 = todos) y la etiqueta va pegada al extremo derecho de su línea (si dos se pisan, solo la más reciente).
 
 #### 6. BOS
 Cierre de **cuerpo** más allá de un weak point (el pivote más extremo aún libre). Si solo la mecha pasa y cierra dentro, no es BOS (es LG). Interno; genera los OB.

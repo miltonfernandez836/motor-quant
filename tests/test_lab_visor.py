@@ -526,14 +526,16 @@ def test_punto_cerrado_mas_alla_termina_en_su_vela_de_cierre():
     assert fines[0] == (9, "cierre") and fines[1] == (14, "cierre")
 
 
-def test_gana_el_primer_fin_y_un_weak_termina_en_la_vela_que_lo_rompe():
-    puntos = [_pt("strong_low", 0, 10.0, 5), _pt("strong_low", 7, 11.0, 8), _pt("weak_high", 3, 20.0, 12)]
-    cierres = [15.0] * 20
+def test_gana_el_primer_fin_y_el_weak_termina_en_la_vela_que_cierra_su_tramo():
+    weak = {**_pt("weak_high", 9, 55.0, 4), "idx_fin": 12}
+    vigente = {**_pt("weak_low", 20, 40.0, 12), "idx_fin": None}
+    puntos = [_pt("strong_low", 0, 10.0, 5), _pt("strong_low", 7, 11.0, 8), weak, vigente]
+    cierres = [15.0] * 30
     cierres[6] = 9.0                                       # antes del reemplazo (8): el cierre manda
-    cierres[12] = 21.0                                     # la vela del BOS cierra sobre el weak high que rompe
+    cierres[10] = 60.0                                     # un cierre sobre el weak no lo corta: lo mueve el núcleo
     fines = visor.fines_puntos(puntos, cierres)
-    assert fines[0] == (6, "cierre") and fines[2] == (12, "cierre")
-    assert fines[1] == (None, "vigente")
+    assert fines[0] == (6, "cierre") and fines[1] == (None, "vigente")
+    assert fines[2] == (12, "tramo") and fines[3] == (None, "vigente")
 
 
 def test_la_capa_5_corta_cada_linea_en_su_fin_y_solo_la_vigente_llega_al_borde(mundo, completo):
@@ -548,7 +550,10 @@ def test_la_capa_5_corta_cada_linea_en_su_fin_y_solo_la_vigente_llega_al_borde(m
         assert [it["i1"] for it in lineas] == [f for f, _ in fines]
         assert [it["i0"] for it in lineas] == [q["idx"] for q in puntos]
         vigentes = [it for it in lineas if it["i1"] is None]
-        assert len(vigentes) <= 2 and all(it["i1"] is not None for it in lineas[:-2])
+        sin_fin = [q["tipo"].split("_")[0] for q, it in zip(puntos, lineas) if it["i1"] is None]
+        assert len(vigentes) <= 2 and sorted(sin_fin) in ([], ["strong"], ["weak"], ["strong", "weak"])
+        weaks_vigentes = [q for q in puntos if q["tipo"].startswith("weak") and q["idx_fin"] is None]
+        assert len(weaks_vigentes) <= 1                     # una sola pareja vigente
         rotulos = [it for it in capa["items"] if it["k"] == "t"]
         assert [r["i"] for r in rotulos] == [f for f, _ in fines] and all(r["choque"] == 12 for r in rotulos)
         assert [r["orden"] for r in rotulos] == list(range(len(puntos)))

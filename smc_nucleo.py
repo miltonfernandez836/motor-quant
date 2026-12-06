@@ -239,6 +239,8 @@ def detectar(df, tf="M15", cfg=None):
     pool_eq = {"alto": [], "bajo": []}      # pivotes no rotos por cierre (incluye barridos por LG): para EQH/EQL
     ult_precio = {"alto": None, "bajo": None}
     eventos, puntos, zonas, trs = [], [], [], []
+    puntos_erl = []                         # definición anterior del weak (el roto): solo la leen las ERL / TP final
+    weak = None                             # weak vigente: extremo en vivo del tramo actual (registro de `puntos`)
     bias = 0
     fuerte = None                           # strong point vigente (origen del último tramo): {'idx','precio'}
     lg_desde = {"alto": False, "bajo": False}  # LG ocurrido desde el último BOS/CDC
@@ -339,7 +341,8 @@ def detectar(df, tf="M15", cfg=None):
 
     def registrar_ruptura(d, tipo, t, ref):
         """BOS/CDC alcista (d=+1) o bajista (d=-1) en la vela t."""
-        nonlocal bias, fuerte
+        nonlocal bias, fuerte, weak
+        cambio_sentido = bias != 0 and d != bias
         # tramo del impulso: desde el weak point roto (BOS) o desde el strong roto (flip/CDC)
         inicio = ref["idx"] if tipo == "BOS" and ref is not None else fuerte["idx"]
         if d == 1:
@@ -356,7 +359,25 @@ def detectar(df, tf="M15", cfg=None):
                         "idx_nivel": int(roto["idx"])})
         # Todo quiebre deja un Strong (origen del tramo) y un Weak (el extremo que se acaba de romper)
         puntos.append({"tipo": nombre_fuerte, "idx": int(s), "precio": float(precio_s), "conocido_en": t})
-        puntos.append({"tipo": nombre_debil, "idx": int(roto["idx"]), "precio": float(roto["precio"]),
+        # Weak = el extremo en vivo del tramo (alza: el máximo actual; baja: el mínimo), no el nivel roto. Un tramo
+        # (una pareja strong + weak) dura hasta el siguiente cambio de sentido (CDC o BOS contrario); dentro de él el
+        # weak solo se mueve con cada extremo nuevo (se actualiza vela a vela más abajo). `pasos` guarda esos
+        # movimientos (t, idx, precio) para poder reconstruir el weak en cualquier vela t sin mirar el futuro.
+        if cambio_sentido and weak is not None:
+            weak["idx_fin"] = t
+        if weak is None or cambio_sentido:
+            if d == 1:
+                w = s + int(np.argmax(h[s:t + 1]))
+                precio_w = h[w]
+            else:
+                w = s + int(np.argmin(l[s:t + 1]))
+                precio_w = l[w]
+            weak = {"tipo": "weak_high" if d == 1 else "weak_low", "idx": int(w), "precio": float(precio_w),
+                    "conocido_en": t, "idx_fin": None, "pasos": [(t, int(w), float(precio_w))]}
+            puntos.append(weak)
+        # definición anterior (el extremo roto): se conserva solo para las ERL / TP final
+        puntos_erl.append({"tipo": nombre_fuerte, "idx": int(s), "precio": float(precio_s), "conocido_en": t})
+        puntos_erl.append({"tipo": nombre_debil, "idx": int(roto["idx"]), "precio": float(roto["precio"]),
                        "conocido_en": t})
 
         # --- TR (antes que las zonas: cada zona se mide contra el TR vigente en su vela de nacimiento)
@@ -515,6 +536,12 @@ def detectar(df, tf="M15", cfg=None):
             elif rompe_bajo:
                 registrar_ruptura(-1, "BOS", t, ref_bajo)
 
+        # ---- 3b. El weak vigente sigue al extremo en vivo (solo con velas <= t)
+        if weak is not None and weak["idx_fin"] is None:
+            if (weak["tipo"] == "weak_high" and h[t] > weak["precio"]) or                     (weak["tipo"] == "weak_low" and l[t] < weak["precio"]):
+                weak["idx"], weak["precio"] = int(t), float(h[t] if weak["tipo"] == "weak_high" else l[t])
+                weak["pasos"].append((t, weak["idx"], weak["precio"]))
+
         # ---- 4. Cierre más allá del ancla del TR sin que hubiera BOS/CDC en esta vela
         if tr is not None and tr["idx_bos"] < t and pierde_ancla(t):
             reemplazar_tr(t)
@@ -564,7 +591,7 @@ def detectar(df, tf="M15", cfg=None):
     res = {
         "tf": tf, "index": df.index, "n_velas": N, "atr": atr, "cfg": cfg,
         "pivotes": pivotes, "eqs": eqs, "irls": irls, "eventos": eventos,
-        "puntos": puntos, "zonas": zonas, "tr": tr, "trs": trs,
+        "puntos": puntos, "puntos_erl": puntos_erl, "zonas": zonas, "tr": tr, "trs": trs,
         "tr_trabajo": tr_trabajo, "tr_formacion": tr_formacion,
         "sesgo": NOMBRE_SESGO[bias], "sesgo_num": bias,
     }
@@ -616,7 +643,7 @@ def calcular_liquidez(res, df):
 
     # ERL: strong/weak points fuera del TR activo (+ máx/mín del día anterior)
     erl = []
-    for pt in res["puntos"]:
+    for pt in res["puntos_erl"]:
         tipo = "alto" if pt["tipo"].endswith("high") else "bajo"
         fuera = tr is None or pt["precio"] > tr["alto"] or pt["precio"] < tr["bajo"]
         if fuera and _sin_barrer(pt["precio"], pt["idx"], tipo, h, l):
@@ -791,7 +818,7 @@ def capa_irl_erl(res, df):
             out.append({"clase": "IRL", "tipo": i["tipo"], "idx": i["idx"], "bajo": i["precio"], "alto": i["precio"],
                         "conocido_en": i["conocido_en"],
                         "sin_barrer": _sin_barrer(i["precio"], i["idx"], i["tipo"], h, l)})
-    for pt in res["puntos"]:
+    for pt in res["puntos_erl"]:
         if not (tr["bajo"] < pt["precio"] < tr["alto"]):
             tipo = "alto" if pt["tipo"].endswith("high") else "bajo"
             out.append({"clase": "ERL", "tipo": tipo, "idx": pt["idx"], "bajo": pt["precio"], "alto": pt["precio"],

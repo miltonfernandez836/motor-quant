@@ -730,12 +730,18 @@ NOMBRE_PUNTO = {"strong_low": "Strong L", "strong_high": "Strong H", "weak_high"
 
 
 def fines_puntos(puntos, cierres):
-    """Vela donde termina cada Strong/Weak (None = vigente, llega al borde derecho). Termina en la primera de:
-    (a) lo reemplaza un punto nuevo del mismo tipo (BOS/CDC: `conocido_en` posterior), (b) una vela cierra más
-    allá de él (por encima de un high, por debajo de un low), contando desde la vela en que el núcleo lo
-    registra (la del BOS/CDC). Solo usa los eventos que el núcleo ya registra: no hay reglas nuevas."""
+    """Vela donde termina cada Strong/Weak (None = vigente, llega al borde derecho).
+    Strong: termina en la primera de (a) lo reemplaza un strong nuevo del mismo tipo (BOS/CDC: `conocido_en`
+    posterior) y (b) una vela cierra más allá de él (bajo un strong low, sobre un strong high), contando desde la
+    vela en que el núcleo lo registra. Weak (el extremo en vivo del tramo): un solo registro por tramo, con su
+    valor final; termina en la vela del cambio de sentido que cierra el tramo (`idx_fin`) y solo el del tramo
+    vigente llega al borde. Solo usa lo que el núcleo ya registra: no hay reglas nuevas."""
     fines = []
     for k, q in enumerate(puntos):
+        if q["tipo"].startswith("weak"):
+            fin = q.get("idx_fin")
+            fines.append((fin, "tramo") if fin is not None else (None, "vigente"))
+            continue
         t0 = q["conocido_en"]
         reemplazo = next((o["conocido_en"] for o in puntos[k + 1:]
                           if o["tipo"] == q["tipo"] and o["conocido_en"] > t0), None)
@@ -757,7 +763,8 @@ def capa_strong_weak_lw(v, p):
         q, (fin, motivo) = puntos[k], fines[k]
         fuerte = q["tipo"].startswith("strong")
         quedo = {"vigente": "vigente (llega al borde derecho)", "reemplazado": "reemplazado por un punto nuevo",
-                 "cierre": "una vela cerró más allá"}[motivo]
+                 "cierre": "una vela cerró más allá",
+                "tramo": "el tramo terminó (cambio de sentido)"}[motivo]
         p.linea(q["idx"], fin, q["precio"], color="#ba68c8", ancho=1.2 if fuerte else 1, dash=None if fuerte else [4, 3],
                 tip=p.tip(f"{NOMBRE_PUNTO[q['tipo']]} · {q['precio']:.1f} · {quedo}"))
         p.texto(fin, q["precio"], NOMBRE_PUNTO[q["tipo"]], "#ce93d8", "tl", 10, choque=12, orden=k)
