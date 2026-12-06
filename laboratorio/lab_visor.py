@@ -881,22 +881,64 @@ def fin_fvg(e, h, l):
     return int(j0 + np.argmax(cond)) if cond.any() else None
 
 
+def _fvg_ligados(v):
+    """{idx de la vela que completa el FVG: zona} de las zonas M15/H1/H4 de la temporalidad con `z["fvg"]`."""
+    return {z["fvg"]["idx"]: z for z in v.m15["zonas"] if z["fvg"] is not None}
+
+
 def capa_fvg_lw(v, p):
-    """#14: todos los FVG (sin tope), de la vela t-2 al relleno; la opacidad depende del estado."""
+    """#14: FVG vigentes (fresca o parcial; nunca los rellenos), sin tope, de la vela t-2 al borde derecho. Opacidad
+    suave; el borde es más claro si el FVG está ligado a un OB."""
+    if "fvg" not in v.elementos:
+        return None
+    ligados = _fvg_ligados(v)
+    vigentes = [e for e in v.elementos["fvg"] if e["estado"] != "rellena"]
+    for e in vigentes:
+        rgb = "79,195,247" if e["dir"] == 1 else "255,171,145"
+        z = ligados.get(e["idx"])
+        p.rect(e["idx_ini"], None, e["bajo"], e["alto"], relleno=f"rgba({rgb},{OPACIDAD_FVG[e['estado']]})",
+               linea=f"rgba({rgb},{0.95 if z else 0.45})", ancho=1.4 if z else 0.6,
+               tip=p.tip(f"FVG {'alcista' if e['dir'] == 1 else 'bajista'} {e['estado']} · relleno "
+                         f"{e['pct_relleno'] * 100:.0f}% · {e['bajo']:.1f}–{e['alto']:.1f}"
+                         + (" · ligado a un OB" if z else "")))
+        p.texto(None, e["alto"], f"FVG {'↑' if e['dir'] == 1 else '↓'} {e['estado']}", f"rgb({rgb})", "tl", 9,
+                min_sp=MIN_SP["fvg_texto"])
+    return len(vigentes)
+
+
+def capa_ob_fvg_lw(v, p):
+    """#14b: solo los OB con un FVG ligado, juntos: mismo color de borde y una línea fina del OB a su FVG. Los OB
+    vivos siempre; los terminados solo con #23 encendida (el JS oculta esos elementos, `si`). El FVG ligado se dibuja
+    aunque esté relleno, hasta su vela de relleno."""
     if "fvg" not in v.elementos:
         return None
     h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
-    huecos = v.elementos["fvg"]
-    for e in huecos:
-        rgb = "79,195,247" if e["dir"] == 1 else "255,171,145"
-        fin = fin_fvg(e, h, l)
-        p.rect(e["idx_ini"], fin, e["bajo"], e["alto"], relleno=f"rgba({rgb},{OPACIDAD_FVG[e['estado']]})",
-               linea=f"rgba({rgb},0.55)", ancho=0.6,
-               tip=p.tip(f"FVG {'alcista' if e['dir'] == 1 else 'bajista'} {e['estado']} · relleno "
-                         f"{e['pct_relleno'] * 100:.0f}% · {e['bajo']:.1f}–{e['alto']:.1f}"))
-        p.texto(fin, e["alto"], f"FVG {'↑' if e['dir'] == 1 else '↓'} {e['estado']}", f"rgb({rgb})", "tl", 9,
-                min_sp=MIN_SP["fvg_texto"])
-    return len(huecos)
+    huecos = {e["idx"]: e for e in v.elementos["fvg"]}
+    cuantos = 0
+    for n, z in v.vivas + v.terminadas:
+        if z["fvg"] is None:
+            continue
+        e = huecos.get(z["fvg"]["idx"])
+        if e is None:
+            continue
+        viva = any(z is w for _, w in v.vivas)
+        fin_ob = None if viva else next(i for i, st in z["historial"] if st == z["estado"])
+        rgb = RGB[z["dir"]]
+        borde = f"rgba({rgb},0.95)"
+        fin_fvg_ = fin_fvg(e, h, l)
+        antes = len(p.items)
+        p.rect(z["idx_ob"], fin_ob, z["bajo"], z["alto"], relleno=f"rgba({rgb},0.14)", linea=borde, ancho=1.4,
+               dash=None if viva else [2, 3], tip=p.tip(f"{etiqueta(n, z)} + FVG ligado<br>{detalle(z)}"))
+        p.rect(e["idx_ini"], fin_fvg_, e["bajo"], e["alto"], relleno=f"rgba({rgb},{OPACIDAD_FVG[e['estado']]})",
+               linea=borde, ancho=1.4,
+               tip=p.tip(f"FVG ligado al OB {n} · {e['estado']} · {e['bajo']:.1f}–{e['alto']:.1f}"))
+        p.linea(z["idx_ob"], e["idx_ini"], (z["bajo"] + z["alto"]) / 2, (e["bajo"] + e["alto"]) / 2,
+                color=f"rgba({rgb},0.8)", ancho=0.8)
+        if not viva:                      # los elementos de un OB terminado dependen de #23
+            for it in p.items[antes:]:
+                it["si"] = "23"
+        cuantos += 1
+    return cuantos
 
 
 def _capa_regla(clave):
@@ -1053,6 +1095,7 @@ REGISTRO_LW = (
     CapaLW("12", "OB Extremo", "Zonas", True, "#26a69a", _capa_ob("Extremo")),
     CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
     CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg"),
+    CapaLW("14b", "OB + FVG", "Zonas", False, "#80deea", capa_ob_fvg_lw, "fvg"),
     CapaLW("16", "R1 barrió liquidez", "Reglas", True, "#eeeeee", _capa_regla("R1")),
     CapaLW("17", "R2 rompió con cuerpo", "Reglas", True, "#eeeeee", _capa_regla("R2")),
     CapaLW("18", "R3 retroceso interno", "Reglas", True, "#eeeeee", _capa_regla("R3")),
@@ -1296,6 +1339,7 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
   ctx.save();
   var descartados = pasada === 1 ? descartarChoques(ctx, this.items, W) : new Set();
   this.items.forEach(function(it){
+    if (it.si && !(prims[it.si] && prims[it.si].visible)) return;      // elemento que depende de otra capa (#14b → #23)
     var k = it.k;
     if (k === "r"){
       var x0 = xi(it.i0), x1 = it.i1 === null ? W : xi(it.i1), ya = yp(it.y1), yb = yp(it.y0);
@@ -1346,6 +1390,7 @@ function alCambiarCapa(num, visible){
   if (num === "21") mostrarRSI(visible);
   var p = prims[num]; if (!p) return;
   p.visible = visible; if (p.req) p.req();
+  if (num === "23" && prims["14b"] && prims["14b"].req) prims["14b"].req();     // #14b muestra sus OB mitigados solo con #23
   actualizarNotasZoom();
 }
 
@@ -1385,7 +1430,7 @@ function buscar(mx, my){
   Object.keys(prims).forEach(function(num){
     var p = prims[num]; if (!p.visible) return;
     p.capa.items.forEach(function(it){
-      if (!it.tip) return;
+      if (!it.tip || (it.si && !(prims[it.si] && prims[it.si].visible))) return;
       var prio, area = 0;
       if (it.k === "m"){
         if (it.min_sp > sp) return;

@@ -317,7 +317,7 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
 
 POR_DEFECTO_LW = {"8", "9", "12", "13", "16", "17", "18", "19"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
-NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "16", "17", "18", "19",
+NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b", "16", "17", "18", "19",
               "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
 
@@ -439,7 +439,8 @@ def test_fvg_sin_tope_en_las_tres_temporalidades_y_zonas_en_toda_la_ventana(comp
         n = len(completo["tfs"][tf]["velas"])
         assert all(0 <= it["i0"] < n for it in cajas)
         assert min(it["i0"] for it in cajas) < n // 4                   # llegan a la parte izquierda de la ventana
-        assert any(it["i1"] is not None for it in cajas)                # las rellenas terminan en su vela
+        assert all(it["i1"] is None for it in cajas)                    # solo vigentes: llegan al borde derecho
+        assert all("rellena" not in it["tip"] for it in cajas)
         for num in ("12", "13", "23"):
             for it in capas[num]["items"]:
                 if it["k"] == "r":
@@ -648,3 +649,28 @@ def test_bos_lg_y_cdc_salen_completos_y_solo_max_capa_los_limita(mundo):
     assert args.max_capa == 4 and not args.max_capa_dado
     args = visor.leer_argumentos(["--max-capa", "7"])
     assert args.max_capa == 7 and args.max_capa_dado
+
+
+def test_14b_solo_ob_con_fvg_ligado_juntos_y_dependientes_de_la_23(mundo, datos):
+    res = mundo[1]["M15"]
+    capa = _capa_lw(datos, "14b")
+    assert not capa["por_defecto"] and not capa["pendiente"]
+    vivas = visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]
+    terminadas = [z for z in res["zonas"] if z["estado"] in ("mitigada", "invalidada", "vencida")]
+    ligadas_vivas = [z for _, z in vivas if z["fvg"] is not None]
+    ligadas_term = [z for z in terminadas if z["fvg"] is not None]
+    assert capa["cuantos"] == len(ligadas_vivas) + len(ligadas_term) > 0
+    rects = [it for it in capa["items"] if it["k"] == "r"]
+    assert len(rects) == 2 * capa["cuantos"]                         # un OB y un FVG por cada zona
+    assert sum(1 for it in capa["items"] if it["k"] == "l") == capa["cuantos"]   # la línea que los conecta
+    propios = [it for it in capa["items"] if not it.get("si")]
+    assert len(propios) == 3 * len(ligadas_vivas)                    # vivos: siempre visibles
+    assert all(it["si"] == "23" for it in capa["items"] if it.get("si"))
+    assert len([it for it in capa["items"] if it.get("si")]) == 3 * len(ligadas_term)
+    # los FVG de #14 con borde más claro son los ligados; nunca hay rellenos
+    ligados = {z["fvg"]["idx"] for z in res["zonas"] if z["fvg"] is not None}
+    fuertes = [it for it in _capa_lw(datos, "14")["items"] if it["k"] == "r" and it["w"] > 1]
+    assert all("ligado a un OB" in it["tip"] for it in fuertes) and len(fuertes) <= len(ligados)
+    # #12 y #13 siguen con la etiqueta mínima
+    for num in ("12", "13"):
+        assert all(re.fullmatch(r"\d+ · (EXT|DEC)", it["txt"]) for it in _capa_lw(datos, num)["items"] if it["k"] == "t")
