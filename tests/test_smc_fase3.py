@@ -11,7 +11,7 @@ import smc_nucleo as smc  # noqa: E402
 from test_smc_nucleo import CORTES_ANTI_FUTURO, _dfs_completos, serie_aleatoria, velas  # noqa: E402
 
 TFS = ("M15", "H1", "H4")
-DERIVADOS = {"eventos", "serie", "idx_fin", "estado", "i1", "p1", "n_toques", "primer_toque", "historial"}
+DERIVADOS = {"eventos", "serie", "idx_fin", "idx_ret", "estado", "i1", "p1", "n_toques", "primer_toque", "historial"}
 
 
 def desde_cierres(cierres, rango=1.0):
@@ -152,3 +152,50 @@ def test_wick_poi_no_repite_la_mecha_que_ya_es_el_extremo():
 
 def test_wick_poi_anti_futuro():
     _anti_futuro("wick_poi")
+
+
+# ---------------------------------------------------------------------------
+# #35c FVG invertido
+# ---------------------------------------------------------------------------
+# FVG alcista en idx 4 (low[4] = 104 > high[2] = 101): rango 101–104, idx_ini = 2. ATR ≈ 2 → 3 puntos >= 0.3 ATR.
+FVG_BASE = [(100, 101, 99, 100), (100, 101.5, 99.5, 100.5), (100.5, 101, 99.8, 100.8), (100.8, 105, 100.5, 104.5),
+            (104.5, 106, 104, 105.5), (105.5, 106.5, 105, 106)]
+
+
+def _fvg(df):
+    return calcular(df, "fvg_breaker")
+
+
+def test_fvg_invertido_exige_cierre_mas_alla_del_borde_lejano():
+    # una mecha por debajo de 101 NO invierte; un cierre por debajo sí (vela 7)
+    mecha = velas(FVG_BASE + [(106, 106.2, 100.5, 105)])
+    assert _fvg(mecha) == []
+    inv = velas(FVG_BASE + [(106, 106.2, 100.5, 105), (105, 105.2, 99, 100)])
+    e = [x for x in _fvg(inv) if x["idx_fvg"] == 4]
+    assert len(e) == 1
+    e = e[0]
+    assert (e["dir"], e["dir_orig"], e["bajo"], e["alto"]) == (-1, 1, 101.0, 104.0)      # toma la dirección contraria
+    assert (e["idx_ini"], e["idx"], e["conocido_en"]) == (2, 7, 7) and e["idx_fin"] is None
+
+
+def test_fvg_invertido_marca_el_primer_retorno_y_muere_al_cerrar_al_otro_lado():
+    base = FVG_BASE + [(106, 106.2, 100.5, 105), (105, 105.2, 99, 100)]
+    # retorno: high >= 101 en la vela siguiente, sin cerrar sobre 104
+    ret = velas(base + [(100, 101.5, 98.5, 99.5)])
+    e = [x for x in _fvg(ret) if x["idx_fvg"] == 4][0]
+    assert e["idx_ret"] == 8 and e["idx_fin"] is None and (8, "retorno") in e["eventos"]
+    # cierre > 104 (otro lado) → deja de vivir en esa vela
+    muerto = velas(base + [(100, 101.5, 98.5, 99.5), (99.5, 106, 99, 105.5)])
+    e = [x for x in _fvg(muerto) if x["idx_fvg"] == 4][0]
+    assert e["idx_fin"] == 9 and e["eventos"][-1] == (9, "cerrado")
+
+
+def test_fvg_bajista_invertido_es_el_espejo():
+    inv = velas(FVG_BASE + [(106, 106.2, 100.5, 105), (105, 105.2, 99, 100)])
+    esp = smc_espejo([tuple(v) for v in inv[["open", "high", "low", "close"]].to_numpy()])
+    e = [x for x in _fvg(esp) if x["idx_fvg"] == 4][0]
+    assert (e["dir"], e["dir_orig"], e["idx"]) == (1, -1, 7)
+
+
+def test_fvg_invertido_anti_futuro():
+    _anti_futuro("fvg_breaker")

@@ -927,7 +927,7 @@ def capa_smt(res, precio):
 # calcular_capas devuelve {clave: {tf: [elementos]}}. Todo elemento lleva 'conocido_en' (índice de vela de su
 # temporalidad en que se conoce) y, si evoluciona, 'eventos' = [(idx, nombre)]: nada en t usa velas > t.
 # =====================================================================
-FASE3_IMPLEMENTADAS = {"emas", "wick_poi"}      # las demás claves se irán añadiendo, una por commit
+FASE3_IMPLEMENTADAS = {"emas", "wick_poi", "fvg_breaker"}      # las demás claves se irán añadiendo, una por commit
 FASE3_CLAVES = ("emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez", "figuras")
 
 
@@ -1029,6 +1029,45 @@ def capa_wick_poi(df, r, cfg, tf):
         out.append({"dir": signo, "idx": i, "bajo": bajo, "alto": alto, "conocido_en": pv["conocido_en"],
                     "estado": estado, "eventos": eventos, "idx_fin": fin, "n_toques": toques,
                     "primer_toque": primero})
+    return out
+
+
+def _primero(cond, desde):
+    """Primer índice >= desde donde cond (array bool de toda la serie) es True, o None."""
+    sub = cond[desde:]
+    return int(desde + np.argmax(sub)) if desde < len(cond) and sub.any() else None
+
+
+def capa_fvg_breaker(df, r, cfg, tf):
+    """#35c FVG invertido: un FVG (>= FVG_MIN_ATR) que aún no se invirtió y tiene menos de EDAD_MAX velas se invierte
+    cuando una vela CIERRA más allá de su borde lejano (alcista: close < bajo; bajista: close > alto). Conserva el
+    rango y toma la dirección contraria. Se marca el primer retorno al rango (alcista invertido → resistencia: high
+    >= bajo; bajista invertido → soporte: low <= alto) y vive hasta que una vela lo cierra al otro lado (close >
+    alto / < bajo). Elemento: {"dir": nueva, "dir_orig", "idx_ini", "idx_fvg", "idx": vela de la inversión, "bajo",
+    "alto", "conocido_en": idx, "eventos": [(idx, "invertido"), (t, "retorno"), (t, "cerrado")], "idx_ret",
+    "idx_fin"}."""
+    h, l, c = (df[k].to_numpy(float) for k in ("high", "low", "close"))
+    edad = cfg["EDAD_MAX"][tf]
+    out = []
+    for g in capa_fvg(df, r["atr"], cfg["FVG_MIN_ATR"]):
+        t0 = g["idx"]
+        lim = min(len(c), t0 + 1 + edad)
+        beyond = (c[:lim] < g["bajo"]) if g["dir"] == 1 else (c[:lim] > g["alto"])
+        ti = _primero(beyond, t0 + 1)
+        if ti is None:
+            continue
+        nueva = -g["dir"]
+        retorno = (h >= g["bajo"]) if nueva == -1 else (l <= g["alto"])
+        cierre = (c > g["alto"]) if nueva == -1 else (c < g["bajo"])
+        tr_, tf_ = _primero(retorno, ti + 1), _primero(cierre, ti + 1)
+        eventos = [(ti, "invertido")]
+        if tr_ is not None:
+            eventos.append((tr_, "retorno"))
+        if tf_ is not None:
+            eventos.append((tf_, "cerrado"))
+        out.append({"dir": nueva, "dir_orig": g["dir"], "idx_ini": g["idx_ini"], "idx_fvg": t0, "idx": ti,
+                    "bajo": g["bajo"], "alto": g["alto"], "conocido_en": ti, "eventos": sorted(eventos),
+                    "idx_ret": tr_, "idx_fin": tf_})
     return out
 
 

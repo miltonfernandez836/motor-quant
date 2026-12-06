@@ -1149,6 +1149,28 @@ def capa_wick_poi_lw(v, p):
     return len(vivas)
 
 
+def capa_fvg_invertido_lw(v, p):
+    """#35c: FVG que una vela cerró más allá de su borde lejano; conserva el rango con la dirección contraria
+    (rectángulo punteado, etiqueta «FVG inv.»). Solo los vigentes (no cerrados al otro lado), con una marca en el
+    primer retorno al rango."""
+    if "fvg_breaker" not in v.f3:
+        return None
+    vigentes = [e for e in v.f3["fvg_breaker"] if e["idx_fin"] is None]
+    for e in vigentes:
+        rgb = RGB["COMPRA" if e["dir"] == 1 else "VENTA"]
+        sentido = "soporte (compra)" if e["dir"] == 1 else "resistencia (venta)"
+        p.rect(e["idx_ini"], None, e["bajo"], e["alto"], relleno=f"rgba({rgb},0.10)", linea=f"rgba({rgb},0.9)",
+               ancho=1, dash=[3, 3], tip=p.tip(f"FVG invertido → {sentido} · {e['bajo']:.1f}–{e['alto']:.1f} · "
+                                              f"invertido en la vela {e['idx']}"))
+        p.texto(e["idx"], e["alto"], "FVG inv.", f"rgb({rgb})", "tr", 9, anclar=True)
+        if e["idx_ret"] is not None:
+            arriba = e["dir"] == -1
+            p.marcador(e["idx_ret"], e["bajo"] if arriba else e["alto"], "tri_abajo" if arriba else "tri_arriba",
+                       f"rgb({rgb})", 5, tip=p.tip(f"Primer retorno al FVG invertido · vela {e['idx_ret']}"),
+                       min_sp=MIN_SP["estructura"])
+    return len(vigentes)
+
+
 def _capa_futura_lw(clave, color):
     """Indicador aún sin implementar: se dibuja cuando calcular_capas devuelva su clave (series 'serie' o
     elementos con 'bajo', 'alto' y 'idx_ini' o 'idx'). Mientras tanto la capa sale en el panel como pendiente."""
@@ -1210,7 +1232,7 @@ REGISTRO_LW = (
     CapaLW("35", "Trendline de liquidez", "Fase 3", False, GRIS, _capa_futura_lw("trendline_liquidez", GRIS),
            "trendline_liquidez"),
     CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", capa_wick_poi_lw, "wick_poi"),
-    CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", _capa_futura_lw("fvg_breaker", "#7986cb"), "fvg_breaker"),
+    CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", capa_fvg_invertido_lw, "fvg_breaker"),
     CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", _capa_futura_lw("modelos_trampa", "#f06292"),
            "modelos_trampa"),
     CapaLW("35e", "Figuras", "Fase 3", False, "#dce775", _capa_futura_lw("figuras", "#dce775"), "figuras"),

@@ -234,6 +234,7 @@ Vela de un pivote mayor (n=4) con la mecha hacia el extremo ≥ 0.5 ATR y ≥ 50
 
 #### 35c. FVG breaker (FVG invertido)
 Un FVG vivo (≥ 0.3 ATR) pasa a "invertido" cuando una vela cierra con el cuerpo más allá de su borde lejano. Conserva el rango y toma la dirección contraria. Vive mientras el precio no lo vuelva a cerrar al otro lado. Se marca en el primer retorno al rango. Rectángulo punteado, etiqueta `FVG inv.`
+**Implementación:** `smc_nucleo.capa_fvg_breaker`, en M15, H1 y H4. Parte de los FVG de `capa_fvg` (≥ 0.3 ATR); «vivo» = aún no invertido y con menos de `EDAD_MAX[tf]` velas. Inversión = un **cierre** más allá del borde lejano (alcista: close < bajo; bajista: close > alto). Retorno = primera vela posterior que vuelve a tocar el rango; cierra (`idx_fin`) la primera vela que cierra al otro lado. Elemento `{dir, dir_orig, idx_ini, idx_fvg, idx, bajo, alto, conocido_en, eventos, idx_ret, idx_fin}`. El visor dibuja los vigentes y una marca en el retorno.
 
 #### 35d. Modelos trampa
 Se empieza con un solo modelo: **ruptura falsa**. Una vela cierra con el cuerpo más allá de un pivote mayor (n=4) y, dentro de las 3 velas siguientes, otra cierra de vuelta dentro. Se marca en la vela del regreso, con una línea fina al nivel roto. Se diferencia del LG: en el LG solo rompe la mecha; aquí rompe el cierre. Otros modelos se añaden cuando el usuario los identifique.
