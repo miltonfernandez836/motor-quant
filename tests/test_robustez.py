@@ -60,13 +60,19 @@ def test_modo_largo_conserva_los_8_reintentos():
     assert rep.perfil_de_red(smc.CONFIG, rep.leer_argumentos([])) is smc.CONFIG["RED"]
 
 
-def test_workflow_con_timeouts_y_mismas_librerias_que_bot_diario():
+def test_workflows_lite_con_playwright_timeouts_y_solo_boom500_por_defecto():
     smc_yml = open(os.path.join(RAIZ, ".github", "workflows", "bot_smc.yml"), encoding="utf-8").read()
     diario = open(os.path.join(RAIZ, ".github", "workflows", "bot_diario.yml"), encoding="utf-8").read()
-    assert "timeout-minutes: 15" in smc_yml and smc_yml.count("timeout-minutes: 4") == 3   # job y un paso por activo
-    linea = 'pip install websockets pandas numpy "plotly<6" requests kaleido==0.2.1'
-    assert linea in smc_yml and linea in diario
-    assert "schedule:" not in smc_yml
+    assert "timeout-minutes: 10" in smc_yml and smc_yml.count("timeout-minutes: 5") == 3   # job y un paso por activo
+    assert "python -m playwright install --with-deps chromium" in smc_yml
+    assert "kaleido" not in smc_yml and "plotly" not in smc_yml and "SMC_CAPAS" not in smc_yml
+    assert "default: BOOM500" in smc_yml and "schedule:" not in smc_yml
+    assert "inputs.simbolo == '' ||" in smc_yml.split("Reporte SMC BOOM500")[1].split("Reporte SMC BOOM1000")[0]
+    for activo in ("BOOM1000", "V75"):                                   # solo si se eligen a mano
+        paso = smc_yml.split(f"Reporte SMC {activo}")[1]
+        assert "inputs.simbolo == ''" not in paso.split("run:")[0]
+    assert "for script in reporte_boom500.py; do" in diario and "reporte_v75.py reporte" not in diario
+    assert 'kaleido==0.2.1' in diario                                      # el bot diario antiguo no cambia sus librerías
 
 
 def test_gitignore_excluye_salidas_y_cache():
@@ -260,9 +266,9 @@ def test_camino_feliz_devuelve_0_y_no_manda_avisos_de_error(monkeypatch, telegra
     monkeypatch.setattr(rep, "descargar_m15_derivado", datos)
     monkeypatch.setattr(rep, "capturar_png", png_falso)
     enviados = []
-    monkeypatch.setattr(rep, "enviar_telegram", lambda *a, **k: enviados.append(a[3]) or True)
+    monkeypatch.setattr(rep, "enviar_telegram", lambda *a, **k: enviados.append(a) or True)
     assert rep.correr(args_prod()) == 0
-    assert telegram == [] and len(enviados) == 1 and rep.FIN_MENSAJE in enviados[0]
+    assert telegram == [] and len(enviados) == 1 and len(enviados[0]) == 3      # (token, chat, png): sin pie de foto
 
 
 # ---------------------------------------------------------------------------

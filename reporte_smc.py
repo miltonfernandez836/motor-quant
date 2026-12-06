@@ -1,7 +1,7 @@
 """Reporte SMC "lite" basado en el visor: datos -> núcleo -> JSON de capas -> página HTML -> PNG (Playwright) -> Telegram.
 
 Una sola imagen M15 de las últimas 400 velas con SOLO las capas #12 OB Extremo, #13 OB Decisional, #14b OB + FVG,
-#21 RSI + divergencia (con su panel) y #35e Figuras; el texto va de pie de foto (máx. 1024 caracteres).
+#21 RSI + divergencia (con su panel) y #35e Figuras; a Telegram va SOLO la foto (sin pie de foto).
 La página es la misma del laboratorio (smc_visor.py) en «modo imagen»; el PNG lo saca Chromium sin ventana.
 
 Uso:
@@ -16,7 +16,6 @@ import os
 import sys
 import threading
 
-import pandas as pd
 import requests
 
 import smc_nucleo as smc
@@ -25,116 +24,15 @@ from datos_smc import ErrorDescarga, cargar_cache, derivar_datos, descargar_m15_
 
 SIMBOLO = "BOOM500"
 NOMBRE_ACTIVO = smc.CONFIG["ACTIVOS"][SIMBOLO]["nombre"]
-LIMITE_CAPTION = 1024           # máximo de texto de una foto en Telegram
-FIN_MENSAJE = "No es señal de entrada."
 CAPAS_LITE = ("12", "13", "14b", "21", "35e")          # únicas capas encendidas en la imagen
-VELAS_RSI_DIV = 20              # divergencia «activa»: la del OB de las últimas 20 velas
-VELAS_FIGURAS = 50              # figuras con su evento (confirmación o ruptura) en las últimas 50 velas
-MAX_FIGURAS = 5
-MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
-FLECHA = {"alcista": "↑", "bajista": "↓"}          # 'rango' (u otro) -> ↔
-
-
-# =====================================================================
-# Pie de foto
-# =====================================================================
-def encabezado_sesgo(res):
-    f = lambda tf: FLECHA.get(res[tf]["sesgo"], "↔")
-    return f"Sesgo: H4 {f('H4')} · H1 {f('H1')}"
-
-
-def distancia_pct(z, precio):
-    """% del precio entre el precio y el borde más cercano de la zona (0 si el precio está dentro)."""
-    if z["bajo"] <= precio <= z["alto"]:
-        return 0.0
-    return min(abs(precio - z["bajo"]), abs(precio - z["alto"])) / precio * 100
-
-
-def linea_zona(n, z, con_fvg, precio):
-    tipo = "EXT" if z["tipo"] == "Extremo" else "DEC"
-    d = distancia_pct(z, precio)
-    partes = [str(n), f"{z['bajo']:.0f}–{z['alto']:.0f}", tipo] + (["+FVG"] if con_fvg else []) \
-        + ["en la zona" if d == 0 else f"a {d:.1f} %"]
-    return " · ".join(partes)
-
-
-def linea_rsi(v):
-    """RSI 14 actual y la divergencia activa (la de un OB de las últimas VELAS_RSI_DIV velas), si la hay."""
-    ult = len(v.df) - 1
-    valor = v.rsi[-1]
-    texto = "RSI 14: " + ("—" if pd.isna(valor) else f"{valor:.0f}")
-    activas = [z for z in v.m15["zonas"] if z["div_rsi"] and ult - z["div_ref"]["idx"] <= VELAS_RSI_DIV]
-    if activas:
-        z = max(activas, key=lambda w: w["div_ref"]["idx"])
-        texto += (f" · divergencia {'alcista' if z['signo'] == 1 else 'bajista'} "
-                  f"(hace {ult - z['div_ref']['idx']} velas)")
-    return texto
-
-
-def linea_figuras(v):
-    """Figuras (#35e) en formación o completas con su evento en las últimas VELAS_FIGURAS velas, las más
-    recientes primero: «DT completa ↓ (hace 12 velas)»; None si no hay."""
-    ult = len(v.df) - 1
-    fila = []
-    for e in v.f3.get("figuras", []):
-        if e["estado"] == "vencida":
-            continue
-        ref = e["idx_fin"] if e["estado"] == "completa" else e["conocido_en"]
-        if ult - ref > VELAS_FIGURAS:
-            continue
-        estado = "completa " + visor.FLECHA_RUPTURA[e["ruptura_dir"]] if e["estado"] == "completa" else "en formación"
-        fila.append((ref, f"{visor.ETIQUETA_FIGURA[e['figura']]} {estado} (hace {ult - ref} velas)"))
-    if not fila:
-        return None
-    fila.sort(key=lambda x: -x[0])
-    return "Figuras: " + " · ".join(t for _, t in fila[:MAX_FIGURAS])
-
-
-def armar_mensaje(res, v, hora, nombre=NOMBRE_ACTIVO, limite=LIMITE_CAPTION):
-    """Pie de foto. `v` = visor.Vista M15 (misma numeración N que las etiquetas del gráfico). Orden: título, sesgo,
-    COMPRA, VENTA, RSI, figuras, aviso. Si pasa de `limite` se quita primero la línea de figuras; si aún así no cabe,
-    se acortan las zonas más lejanas (con «+N más»), nunca el resto."""
-    precio = v.precio
-    con_fvg = {z["id"] for _, z, *_ in visor.pares_ob_fvg(v)}
-    cabeza = [f"📊 {nombre} M15 · {hora.day} {MESES[hora.month - 1]} {hora:%H:%M} UTC · Precio {precio:.0f}",
-              encabezado_sesgo(res)]
-    bloques = []
-    for dir_, icono in (("COMPRA", "🟢"), ("VENTA", "🔴")):
-        lineas = [linea_zona(n, z, z["id"] in con_fvg, precio) for n, z in v.vivas if z["dir"] == dir_]
-        if lineas:
-            bloques.append((f"{icono} {dir_}", lineas))
-    cola = [linea_rsi(v)]
-    figuras = linea_figuras(v)
-
-    def armar(con_figuras, recorte):
-        partes = list(cabeza)
-        for titulo, lineas in bloques:
-            partes.append(titulo)
-            partes += lineas[:len(lineas) - recorte.get(titulo, 0)]
-            if recorte.get(titulo):
-                partes.append(f"+{recorte[titulo]} más")
-        partes += cola + ([figuras] if con_figuras and figuras else []) + [FIN_MENSAJE]
-        return "\n".join(partes)
-
-    texto = armar(True, {})
-    if len(texto) <= limite:
-        return texto
-    texto = armar(False, {})
-    recorte = {}
-    while len(texto) > limite and any(len(l) - recorte.get(t, 0) > 1 for t, l in bloques):
-        # quita la zona más lejana del bloque más largo
-        t = max(bloques, key=lambda b: len(b[1]) - recorte.get(b[0], 0))[0]
-        recorte[t] = recorte.get(t, 0) + 1
-        texto = armar(False, recorte)
-    return texto
 
 
 # =====================================================================
 # Página y PNG
 # =====================================================================
-def construir_html(dfs, res, elementos, v, nombre, n_velas):
+def construir_html(dfs, res, elementos, nombre, n_velas):
     """Página en modo imagen: SOLO M15 (las demás temporalidades solo sirven para el sesgo), n_velas visibles."""
-    titulo = f"{nombre} M15 · {v.df.index[-1]:%Y-%m-%d %H:%M} UTC · H1 {res['H1']['sesgo']} · H4 {res['H4']['sesgo']}"
+    titulo = f"{nombre} M15 · {dfs['M15'].index[-1]:%Y-%m-%d %H:%M} UTC · H1 {res['H1']['sesgo']} · H4 {res['H4']['sesgo']}"
     d = visor.datos_tf(dfs, res, elementos, "M15", titulo, smc.CONFIG["CAPA_MAX_ELEMENTOS"])
     d["velas_iniciales"] = n_velas
     return visor.pagina({"titulo": titulo, "tfs": {"M15": d}, "grupos": list(visor.GRUPOS)})
@@ -183,11 +81,11 @@ async def capturar_png(ruta_html, ruta_png, timeout_s, ancho=1600, alto=900, esc
 # =====================================================================
 # Telegram
 # =====================================================================
-def enviar_telegram(token, chat_id, ruta_png, mensaje):
-    """Un único mensaje: la foto con el texto como pie (máx. 1024 caracteres)."""
+def enviar_telegram(token, chat_id, ruta_png):
+    """Solo la foto (sin pie de foto)."""
     with open(ruta_png, "rb") as foto:
         r = requests.post(f"https://api.telegram.org/bot{token}/sendPhoto", timeout=60,
-                          files={"photo": foto}, data={"chat_id": chat_id, "caption": mensaje})
+                          files={"photo": foto}, data={"chat_id": chat_id})
     if r.status_code != 200:
         print(f"❌ Error al enviar la foto: {r.text}")
         return False
@@ -277,21 +175,12 @@ async def principal(args, cfg, red, progreso, token, chat_id):
     activo = cfg["ACTIVOS"][args.simbolo]
     dfs = await obtener_datos(args, cfg, red, progreso)
 
-    print("🧠 Calculando estructura, zonas y capas...")
     res, elementos = visor.analizar(dfs)
-    v = visor.Vista(dfs, res, elementos, args.velas_grafico, cfg["CAPA_MAX_ELEMENTOS"], 0)
-    mensaje = armar_mensaje(res, v, dfs["M15"].index[-1], activo["nombre"])
-    print("\n" + mensaje + "\n")
-    print(f"(precio actual {v.precio:.2f} | zonas M15 {len(res['M15']['zonas'])} | vivas {len(v.vivas)} | "
-          f"velas M15 {len(dfs['M15'])})")
-
     ruta_html, ruta_png = activo["html"], activo["png"]
     with open(ruta_html, "w", encoding="utf-8") as f:
-        f.write(construir_html(dfs, res, elementos, v, activo["nombre"], args.velas_grafico))
-    if args.dry_run:
-        print(f"💾 HTML guardado: {os.path.abspath(ruta_html)}")
+        f.write(construir_html(dfs, res, elementos, activo["nombre"], args.velas_grafico))
     await capturar_png(ruta_html, ruta_png, cfg["TIMEOUT_PNG_S"])
-    print(f"✅ PNG guardado: {os.path.abspath(ruta_png)}")
+    print(f"OK: {ruta_png} ({len(dfs['M15'])} velas M15, {args.velas_grafico} visibles)")
     if not args.dry_run:
         try:
             os.remove(ruta_html)       # solo se conserva en --dry-run
@@ -299,12 +188,9 @@ async def principal(args, cfg, red, progreso, token, chat_id):
             pass
 
     if args.dry_run:
-        print("🧪 --dry-run: no se envía nada a Telegram.")
         return
-    print("📲 Enviando a Telegram...")
-    if not enviar_telegram(token, chat_id, ruta_png, mensaje):
+    if not enviar_telegram(token, chat_id, ruta_png):
         raise ErrorReporte("Telegram rechazó el envío del reporte (revisa token y chat)")
-    print("✅ Enviado.")
 
 
 def correr(args, timeout=None):

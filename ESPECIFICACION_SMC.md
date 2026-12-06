@@ -8,7 +8,7 @@ Los números de fila (1, 2, … 21b, … 35f) son los de la columna "#" de la ho
 - Esta especificación manda sobre el código actual. Si el código y este documento difieren, se cambia el código.
 - Se implementa por **bloques** (sección 3), en orden. Cada bloque se verifica antes de pasar al siguiente.
 - Un cambio de lógica se hace **una sola vez** en `smc_nucleo.py` (compartido). Nada de copias por activo.
-- No tocar los reportes viejos (`reporte_v75.py`, `reporte_boom500.py`, `reporte_boom1000.py`), ni `deriv_datos.py`, ni `bot_diario.yml`. **Sí se pueden modificar** `smc_nucleo.py` y todo `laboratorio/` (incluido `lab_replay.py`). **No se tocan hasta el Bloque 5** (el Lite): `reporte_smc.py`, `datos_smc.py` y `bot_smc.yml`.
+- No tocar los reportes viejos (`reporte_v75.py`, `reporte_boom500.py`, `reporte_boom1000.py`), ni `deriv_datos.py`, ni `bot_diario.yml`. **Sí se pueden modificar** `smc_nucleo.py` y todo `laboratorio/` (incluido `lab_replay.py`). El Lite (`reporte_smc.py`, `datos_smc.py`, `bot_smc.yml`) se rehízo en el Bloque 5 sobre el visor (sección «Lite» más abajo).
 - Todo parámetro nuevo va en el bloque `CONFIG`, con el nombre indicado entre paréntesis.
 - Los tests (`python -m pytest tests`) deben seguir pasando, en especial el test anti-futuro. Cada regla nueva lleva su test con velas armadas a mano.
 - Las cosas marcadas **[calibrar]** son valores de partida, no verdades: se afinan en el laboratorio, por activo.
@@ -30,7 +30,7 @@ ATR = **mediana** móvil de 14 velas del rango verdadero (`ATR_VENTANA = 14`). U
 - Visualizador: M15 = 5000 velas (~52 días); H1 ≈ 1250; H4 ≈ 312; D1 ≈ 52.
 - **El replay del laboratorio usa la misma ventana** que el visualizador (hoy `VENTANAS` de `lab_replay.py` usa 2000/1000/500/120: cambiar). Así el laboratorio es espejo de lo que ve el visualizador.
 - Las zonas nacidas en las primeras ~100 velas de la ventana se ignoran (ATR y pivotes aún no se estabilizan).
-- Hasta el Bloque 5 la ventana de 52 días se aplica solo al núcleo, al replay y al visor del laboratorio. La descarga del Lite (`datos_smc.py`) no cambia todavía.
+- Hasta el Bloque 5 la ventana de 52 días se aplica solo al núcleo, al replay y al visor del laboratorio. La descarga del Lite (`datos_smc.py`) pasó a M15 = 5000 con H1/H4/D1 derivados (Bloque 5).
 
 ### 1.5 Vida de las zonas
 - Una zona vive hasta ser **mitigada** o **invalidada**. Al salir de la ventana de 52 días desaparece de la memoria.
@@ -192,7 +192,7 @@ Compra: RSI(14) ≤ 30 en la vela del OB. Venta: RSI(14) ≥ 70 en la vela del O
   - La etiqueta lleva el estado, p. ej. `1 · EXT 4/4 · fresca`.
 
 #### 24. Ventana de memoria (reemplaza el vencimiento por edad)
-Ver 1.4 y 1.5. Visualizador: ventana móvil de 52 días. Laboratorio: 12 meses de datos para análisis y replay con ventana de 52 días. **Pendiente de código (no es regla):** cómo descarga el Lite sus 3 corridas diarias (ver sección 6).
+Ver 1.4 y 1.5. Visualizador: ventana móvil de 52 días. Laboratorio: 12 meses de datos para análisis y replay con ventana de 52 días. El Lite descarga cada corrida M15 = 5000 y deriva H1/H4/D1 (ver «Lite»).
 
 #### 25. Selección de zonas mostradas
 El gráfico dibuja **todas** las zonas vivas (fresca y tocada), sin máximo. Numeradas: COMPRA primero, luego VENTA, cada grupo por cercanía al precio; la misma numeración en el gráfico y en el texto. El máximo de 5 aplica solo al texto del mensaje.
@@ -333,3 +333,14 @@ Tabla HTML ordenable con una fila por zona (viva o mitigada): N, tipo (Extremo/D
 5. **Velas derivadas:** en el laboratorio H1/H4/D1 se derivan de M15; el Lite las descarga de Deriv. Comprobar que coinciden.
 6. **Colores:** verificar en imagen los tres azules (fila 1.7).
 7. **Fase 3:** las filas 35b–35f son propuestas aprobadas con umbrales de partida, no calibrados.
+
+
+## Lite (Bloque 5, hecho)
+
+El Lite es un **visualizador**: una imagen del visor, sin análisis ni estadística.
+
+- **Arquitectura**: `datos_smc.py` (M15 = 5000, 5 peticiones de 1000 con reintentos; H1/H4/D1 derivados con la misma función que el laboratorio, ventana de 52 días 1250/312/52; vela en formación descartada) → `smc_nucleo.py` → `smc_visor.py` (módulo compartido con el laboratorio: JSON de capas y página HTML) → `reporte_smc.py` (página en modo imagen, captura con Playwright/Chromium sin ventana, 1600×900 a doble densidad) → Telegram.
+- **Imagen**: BOOM500 (también BOOM1000 y V75 bajo demanda), M15, últimas 400 velas, solo #12 OB Extremo, #13 OB Decisional, #14b OB + FVG, #21 RSI + divergencia (con su panel) y #35e Figuras. Resto de capas apagadas. Sin barra ni panel; leyenda pequeña de capas.
+- **Telegram**: solo la foto, sin pie de foto. Un fallo (descarga, timeout, PNG, Telegram rechaza) envía un mensaje corto de texto con el motivo y termina con código 1. Ya no hay R1–R4, X/4, TP ni IFC en el Lite.
+- **Ejecución**: `bot_smc.yml` (job 10 min, paso por activo 5 min) corre por defecto solo BOOM500; BOOM1000 y V75 solo si se eligen a mano. `bot_diario.yml` corre solo `reporte_boom500.py`.
+
