@@ -320,8 +320,14 @@ NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "9b", "10", "12", "13", "1
 
 
 @pytest.fixture(scope="module")
-def datos(mundo):
+def completo(mundo):
     return visor.datos_visor(*mundo[:3], "t")
+
+
+@pytest.fixture(scope="module")
+def datos(completo):
+    """Datos de M15 (la vista por defecto)."""
+    return completo["tfs"]["M15"]
 
 
 def _capa_lw(datos, num):
@@ -334,7 +340,7 @@ def test_cada_capa_de_la_lista_existe_con_su_numero_y_estado_por_defecto(datos):
     assert nums == sorted(nums, key=visor._orden_num)                       # ordenadas por #
     assert {c["num"] for c in datos["capas"] if c["por_defecto"]} == POR_DEFECTO_LW
     assert {c.num for c in visor.REGISTRO_LW if c.por_defecto} == POR_DEFECTO_LW
-    assert {c["grupo"] for c in datos["capas"]} <= set(datos["grupos"]) == set(visor.GRUPOS)
+    assert {c["grupo"] for c in datos["capas"]} <= set(visor.GRUPOS)
     assert datos["atr"] > 0 and len(datos["velas"]) == 5000
 
 
@@ -403,16 +409,95 @@ def test_mitigada_termina_en_su_vela_y_tr_en_formacion_es_otra_capa(mundo, datos
         assert _capa_lw(datos, num)["cuantos"] > 0 or num in ("5",), num
 
 
-def test_pagina_con_lightweight_charts_embebido_paneles_y_botones(datos):
+def test_pagina_con_lightweight_charts_embebido_paneles_y_botones(completo):
+    datos = completo
     assert "<table" not in visor.pagina(datos)
-    pagina = visor.pagina(datos)
+    pagina = visor.pagina(completo)
     assert "TradingView Lightweight Charts" in pagina and "<script src" not in pagina and "<link" not in pagina
     for control in ("Velas visibles", 'data-n="100"', 'data-n="800"', "Todas", "Ajustar precio", "Reiniciar vista",
                     "Autoescala vertical", "innerWidth >= 900", "Ninguna", "Por defecto", "pendiente", "ATR14: ",
-                    "attachPrimitive", "Leyenda R1–R4"):
+                    "attachPrimitive", "Leyenda R1–R4", 'data-tf="H4"', "Temporalidad:", "acerca el zoom", "solo M15",
+                    "tf=(M15|H1|H4)"):
         assert control in pagina, control
 
 
 def test_sin_tp_ni_ifc_en_el_grafico(mundo):
     textos = _textos(_figura(mundo, max_capa=0))
     assert textos and not any("TP" in x or "IFC" in x for x in textos)
+
+
+# ---------------------------------------------------------------------------
+# Temporalidades M15 / H1 / H4
+# ---------------------------------------------------------------------------
+SOLO_M15 = {"14", "28", "29", "30", "31", "32"}
+
+
+def test_el_selector_trae_las_tres_temporalidades_con_sus_velas_y_titulo(mundo, completo):
+    dfs = mundo[0]
+    assert list(completo["tfs"]) == ["M15", "H1", "H4"]
+    for tf, esperadas in (("M15", 5000), ("H1", 1250), ("H4", 312)):
+        d = completo["tfs"][tf]
+        assert len(d["velas"]) == len(dfs[tf]) <= esperadas
+        assert d["velas"][-1][0] == int(dfs[tf].index[-1].timestamp()) and d["atr"] > 0
+    pagina = visor.pagina(completo)
+    assert all(f'data-tf="{tf}"' in pagina for tf in ("M15", "H1", "H4")) and "tf=(M15|H1|H4)" in pagina
+    assert "capas=([^&]*)" in pagina
+    ttl = visor.titulo("BOOM500", dfs, mundo[1], mundo[3] or dfs["M15"].index[-1], "H4")
+    assert ttl.startswith("BOOM 500 H4 · ") and "H1 " in ttl and "H4 " in ttl
+
+
+def test_estado_por_defecto_en_h1_y_h4_y_capas_solo_m15(completo):
+    for tf in ("H1", "H4"):
+        capas = completo["tfs"][tf]["capas"]
+        nums = {c["num"] for c in capas}
+        assert "27" not in nums and "27b" not in nums                       # zonas H1/H4: solo tienen sentido en M15
+        encendidas = {c["num"] for c in capas if c["por_defecto"]}
+        # las pedidas por defecto (si la temporalidad tiene datos de esa capa)
+        assert encendidas <= visor.POR_DEFECTO_HTF == {"2", "4", "5", "8", "9", "12", "13"}
+        assert {"2", "4"} <= encendidas
+        bloqueadas = {c["num"] for c in capas if c["solo_m15"]}
+        assert bloqueadas == SOLO_M15
+        for c in capas:
+            if c["solo_m15"]:
+                assert c["items"] == [] and not c["por_defecto"] and not c["pendiente"] and c["cuantos"] == 0
+    m15 = {c["num"] for c in completo["tfs"]["M15"]["capas"]}
+    assert {"27", "27b"} <= m15 and not any(c["solo_m15"] for c in completo["tfs"]["M15"]["capas"])
+
+
+def test_cada_temporalidad_dibuja_con_su_propio_nucleo(mundo, completo):
+    res = mundo[1]
+    h1 = {c["num"]: c for c in completo["tfs"]["H1"]["capas"]}
+    assert h1["2"]["cuantos"] == len(res["H1"]["pivotes"]) and h1["8"]["cuantos"] <= 4
+    vivas = [z for z in res["H1"]["zonas"] if z["estado"] in ("fresca", "tocada")]
+    assert h1["12"]["cuantos"] + h1["13"]["cuantos"] == len(vivas)
+    h4 = {c["num"]: c for c in completo["tfs"]["H4"]["capas"]}
+    assert h4["2"]["cuantos"] == len(res["H4"]["pivotes"])
+    ultima_h1 = completo["tfs"]["H1"]["velas"][-1]
+    assert ultima_h1[0] == int(mundo[0]["H1"].index[-1].timestamp())
+
+
+def test_umbrales_min_sp_y_tamano_por_temporalidad(completo):
+    assert visor.MIN_SP == {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5}
+    def minimos(tf, num):
+        return {it["min_sp"] for c in completo["tfs"][tf]["capas"] if c["num"] == num for it in c["items"]
+                if it["k"] in ("t", "m")}
+    assert minimos("M15", "2") == {0} and minimos("M15", "3") == {1.2} and minimos("M15", "4") == {1.2}
+    assert minimos("M15", "6") == {1.5} and 1.5 in minimos("M15", "7")
+    tam = {tf: next(it["tam"] for c in completo["tfs"][tf]["capas"] if c["num"] == "2" for it in c["items"])
+           for tf in ("M15", "H1", "H4")}
+    assert tam["M15"] < tam["H1"] < tam["H4"]
+    assert visor.ESCALA_TF == {"M15": 1.0, "H1": 1.2, "H4": 1.5}
+
+
+def test_hasta_en_las_tres_temporalidades_solo_usa_velas_cerradas(m15):
+    hasta = m15.index[5400]
+    roto = m15.copy()
+    roto.loc[roto.index >= hasta] = roto.loc[roto.index >= hasta] * 3
+    previos = []
+    for datos_m15 in (m15, roto):
+        dfs, t_fin = visor.preparar(datos_m15, hasta)
+        res, elementos = visor.analizar(dfs)
+        previos.append(visor.datos_visor(dfs, res, elementos, "t"))
+        for tf in ("H1", "H4"):
+            assert (dfs[tf].index + visor.DURACION[tf] <= hasta).all(), tf
+    assert previos[0] == previos[1]                         # M15, H1 y H4: nada del futuro cambia el dibujo

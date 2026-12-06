@@ -43,6 +43,7 @@ CONFIG_VISOR = {
     "VENTANAS": {"M15": 5000, "H1": 1250, "H4": 312, "D1": 52},   # ventana de 52 días
     "VELAS_PNG": 800,
     "ANCHO_PNG": 1700, "ALTO": 900, "VELAS_INICIALES": 400,
+    "VELAS_INICIALES_TF": {"M15": 400, "H1": 300, "H4": 200},   # vista inicial del HTML por temporalidad
     "CDC_ULTIMOS": 4,            # fila 8   (con --max-capa 0 se dibujan todos)
     "STRONG_WEAK_ULTIMOS": 6,    # fila 5   (con --max-capa 0 se dibujan todos)
     "TIMEOUT_PNG_S": 120,
@@ -143,12 +144,12 @@ def analizar(dfs):
     return res, smc.calcular_capas(res, dfs, claves)
 
 
-def numerar(res, precio):
+def numerar(res, precio, tf="M15"):
     """(vivas, mitigadas) como listas de (N, zona). Vivas = frescas y tocadas: COMPRA primero y luego VENTA,
     cada grupo por cercanía al precio (fila 25). Las mitigadas continúan la numeración."""
     def orden(z):
         return z["dir"] != "COMPRA", smc._distancia(z, precio)
-    zonas = res["M15"]["zonas"]
+    zonas = res[tf]["zonas"]
     vivas = sorted([z for z in zonas if z["estado"] in smc.ESTADOS_CANDIDATOS], key=orden)
     mitigadas = sorted([z for z in zonas if z["estado"] == "mitigada"], key=orden)
     return (list(enumerate(vivas, 1)), list(enumerate(mitigadas, len(vivas) + 1)))
@@ -179,10 +180,11 @@ def etiqueta(n, z, puntaje=True):
 # Vista: lo que necesitan las funciones de dibujo
 # =====================================================================
 class Vista:
-    def __init__(self, dfs, res, elementos, n_velas, max_capa, agrupar):
+    def __init__(self, dfs, res, elementos, n_velas, max_capa, agrupar, tf="M15"):
         self.dfs, self.res, self.elementos, self.max_capa, self.agrupar = dfs, res, elementos, max_capa, agrupar
-        self.df = dfs["M15"]
-        self.m15 = res["M15"]
+        self.tf = tf
+        self.df = dfs[tf]
+        self.m15 = res[tf]            # resultado del núcleo de la temporalidad que se dibuja
         self.n = len(self.df)
         self.i0 = max(0, self.n - n_velas)
         visibles = self.df.iloc[self.i0:]
@@ -194,7 +196,7 @@ class Vista:
         self.y0, self.y1 = float(visibles["low"].min() - pad), float(visibles["high"].max() + pad)
         self.span = self.y1 - self.y0
         self.precio = float(self.df["close"].iloc[-1])
-        self.vivas, self.mitigadas = numerar(res, self.precio)
+        self.vivas, self.mitigadas = numerar(res, self.precio, tf)
         self._flechas = {True: 0, False: 0}
 
     def xi(self, i):
@@ -569,10 +571,10 @@ REGISTRO = (                                                                    
 # =====================================================================
 # Figura (solo PNG), datos y página, salida
 # =====================================================================
-def titulo(simbolo, dfs, res, t_fin):
-    sesgo = lambda tf: res[tf]["sesgo"].replace("rango", "lateral")
+def titulo(simbolo, dfs, res, t_fin, tf="M15"):
+    sesgo = lambda t: res[t]["sesgo"].replace("rango", "lateral")
     dias = round(len(dfs["M15"]) * 15 / 60 / 24)
-    return (f"{smc.CONFIG['ACTIVOS'][simbolo]['nombre']} M15 · {dias} días · hasta {t_fin:%Y-%m-%d %H:%M} UTC · "
+    return (f"{smc.CONFIG['ACTIVOS'][simbolo]['nombre']} {tf} · {dias} días · hasta {t_fin:%Y-%m-%d %H:%M} UTC · "
             f"H1 {sesgo('H1')} · H4 {sesgo('H4')}")
 
 
@@ -610,6 +612,11 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
 # Todas las coordenadas horizontales son índices de vela M15 (0 = la primera, n-1 = la última); i1 = None
 # significa «hasta el borde derecho». La numeración # es la fila de la hoja «Comparativa de indicadores SMC».
 # =====================================================================
+# Ancho mínimo de vela (px) para dibujar cada elemento; por debajo se oculta y el panel avisa «(acerca el zoom)»
+MIN_SP = {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5}
+ESCALA_TF = {"M15": 1.0, "H1": 1.2, "H4": 1.5}                    # tamaño de marcadores y textos por temporalidad
+TFS_VISOR = ("M15", "H1", "H4")
+POR_DEFECTO_HTF = {"2", "4", "5", "8", "9", "12", "13"}           # capas encendidas en H1 y H4
 RULE_NOMBRE = {"R1": "barrió liquidez", "R2": "rompió con cuerpo", "R3": "retroceso interno", "R4": "sin mitigar"}
 GRUPOS = ("Base", "Zonas", "Reglas", "Vida", "Contexto", "Liquidez", "Fase 3")
 
@@ -617,8 +624,9 @@ GRUPOS = ("Base", "Zonas", "Reglas", "Vida", "Contexto", "Liquidez", "Fase 3")
 class Primitivas:
     """Acumula las primitivas de UNA capa (rect, linea, texto, marcador, serie). Solo datos: el dibujo es del JS."""
 
-    def __init__(self, num):
+    def __init__(self, num, escala=1.0):
         self.num = num
+        self.escala = escala          # tamaño de marcadores y textos según la temporalidad
         self.items = []
 
     def tip(self, texto):
@@ -634,13 +642,13 @@ class Primitivas:
                            "y1": float(y0 if y1 is None else y1), "color": color, "w": ancho, "dash": dash,
                            "tip": tip})
 
-    def texto(self, i, y, txt, color, pos="tr", tam=11, min_sp=0, txt_sin=None, sw=None, anclar=False):
+    def texto(self, i, y, txt, color, pos="tr", tam=11, min_sp=0, txt_sin=None, sw=None, anclar=False, dy=0):
         """pos: t/b centrado encima/debajo · tr/tl/br/bl: a la derecha/izquierda del punto, encima/debajo · r/l."""
         self.items.append({"k": "t", "i": None if i is None else int(i), "y": float(y), "txt": txt, "color": color,
-                           "pos": pos, "tam": tam, "min_sp": min_sp, "txt_sin": txt_sin, "sw": sw, "anclar": anclar})
+                           "pos": pos, "tam": round(tam * self.escala, 1), "min_sp": min_sp, "txt_sin": txt_sin, "sw": sw, "anclar": anclar, "dy": dy})
 
     def marcador(self, i, y, forma, color, tam=7, txt=None, pos="t", tip=None, min_sp=0, dy=0, borde=None):
-        self.items.append({"k": "m", "i": int(i), "y": float(y), "forma": forma, "color": color, "tam": tam,
+        self.items.append({"k": "m", "i": int(i), "y": float(y), "forma": forma, "color": color, "tam": round(tam * self.escala, 1),
                            "txt": txt, "pos": pos, "tip": tip, "min_sp": min_sp, "dy": dy, "borde": borde})
 
     def serie(self, i0, ys, color, ancho=1.0):
@@ -700,7 +708,7 @@ def capa_pivotes(n_ventana):
             alto = q["tipo"] == "alto"
             p.marcador(q["idx"], q["precio"], "tri_abajo" if alto else "tri_arriba", "#b0bec5" if n_ventana == 4 else "#78909c",
                        5 if n_ventana == 4 else 3, tip=p.tip(f"pivote {'alto' if alto else 'bajo'} n={n_ventana} · "
-                                                              f"{q['precio']:.1f}"), min_sp=2, dy=-6 if alto else 6)
+                                                              f"{q['precio']:.1f}"), min_sp=MIN_SP["pivotes4"] if n_ventana == 4 else MIN_SP["pivotes2"], dy=-6 if alto else 6)
         return len(lista)
     return dibujar
 
@@ -709,7 +717,10 @@ def capa_estructura(v, p):
     etiquetados = [q for q in v.m15["pivotes"] if q["etiqueta"]]
     for q in etiquetados:
         alto = q["tipo"] == "alto"
-        p.texto(q["idx"], q["precio"], q["etiqueta"], "#cfd8dc", "t" if alto else "b", 10, min_sp=4)
+        # el rótulo queda más allá del marcador de pivote (#2), que va a ±6 px de la punta
+        desplazo = round((6 + 5 * p.escala + 2), 1)
+        p.texto(q["idx"], q["precio"], q["etiqueta"], "#cfd8dc", "t" if alto else "b", 10, min_sp=MIN_SP["estructura"],
+                dy=-desplazo if alto else desplazo)
     return len(etiquetados)
 
 
@@ -734,7 +745,7 @@ def _capa_evento(tipo, color, rotulo):
             p.linea(e["idx_nivel"], e["idx"], e["nivel"], color=color, ancho=1.5 if tipo == "CDC" else 1,
                     dash=[6, 3, 1, 3] if tipo == "CDC" else [3, 3],
                     tip=p.tip(f"{rotulo}{' ' + sentido if 'dir' in e else ''} · nivel {e['nivel']:.1f}"))
-            p.texto(e["idx"], e["nivel"], rotulo, color, "tl", 10, min_sp=0 if tipo == "CDC" else 3)
+            p.texto(e["idx"], e["nivel"], rotulo, color, "tl", 10, min_sp=0 if tipo == "CDC" else MIN_SP["textos"])
         return len(eventos)
     return dibujar
 
@@ -748,7 +759,7 @@ def capa_lg(v, p):
                 tip=p.tip(f"barrido de liquidez {'alta' if alto else 'baja'}{' (EQ)' if e.get('eq') else ''} · "
                           f"nivel {e['nivel']:.1f}"))
         p.marcador(e["idx"], float(h[e["idx"]] if alto else l[e["idx"]]), "circulo", "#e0e0e0", 4,
-                   tip=p.tip(f"LG: la mecha cruzó {e['nivel']:.1f} y cerró dentro"), min_sp=2)
+                   tip=p.tip(f"LG: la mecha cruzó {e['nivel']:.1f} y cerró dentro"), min_sp=MIN_SP["textos"])
     return len(eventos)
 
 
@@ -948,6 +959,8 @@ class CapaLW:
     color: str
     dibujar: object
     clave: str = ""          # clave en smc.calcular_capas (solo las capas opcionales del núcleo)
+    solo_m15: bool = False   # el núcleo solo la calcula en M15 (calcular_capas): en H1/H4 sale gris
+    solo_vista_m15: bool = False   # no tiene sentido en H1/H4 (zonas H1/H4 sobre M15): se oculta del panel
 
 
 REGISTRO_LW = (
@@ -963,7 +976,7 @@ REGISTRO_LW = (
     CapaLW("10", "Premium / Descuento", "Base", False, "#26a69a", capa_premium_descuento),
     CapaLW("12", "OB Extremo", "Zonas", True, "#26a69a", _capa_ob("Extremo")),
     CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
-    CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg"),
+    CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg", solo_m15=True),
     CapaLW("16", "R1 barrió liquidez", "Reglas", True, "#eeeeee", _capa_regla("R1")),
     CapaLW("17", "R2 rompió con cuerpo", "Reglas", True, "#eeeeee", _capa_regla("R2")),
     CapaLW("18", "R3 retroceso interno", "Reglas", True, "#eeeeee", _capa_regla("R3")),
@@ -973,13 +986,13 @@ REGISTRO_LW = (
     CapaLW("21b", "RSI sobrecompra/sobreventa", "Zonas", False, "#ffb74d",
            _capa_marca_zona("rsi_extremo", "RSI", "circulo", "#ffb74d")),
     CapaLW("23", "Estado: zonas mitigadas", "Vida", False, "#80cbc4", capa_mitigadas_lw),
-    CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1")),
-    CapaLW("27b", "Zonas H4", "Contexto", False, "#ab47bc", _capa_zonas_tf_lw("H4")),
-    CapaLW("28", "EQH / EQL", "Liquidez", False, GRIS, capa_eqhl_lw, "eqhl"),
-    CapaLW("29", "IRL / ERL", "Liquidez", False, "#9e9e9e", capa_irl_erl_lw, "irl_erl"),
-    CapaLW("30", "Albercas (PDH/PDL · PWH/PWL)", "Liquidez", False, "#ffa726", capa_albercas_lw, "albercas"),
-    CapaLW("31", "Inducement", "Liquidez", False, "#e0e0e0", capa_inducement_lw, "inducement"),
-    CapaLW("32", "SMT", "Contexto", False, "#ffeb3b", capa_smt_lw, "smt"),
+    CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1"), solo_vista_m15=True),
+    CapaLW("27b", "Zonas H4", "Contexto", False, "#ab47bc", _capa_zonas_tf_lw("H4"), solo_vista_m15=True),
+    CapaLW("28", "EQH / EQL", "Liquidez", False, GRIS, capa_eqhl_lw, "eqhl", solo_m15=True),
+    CapaLW("29", "IRL / ERL", "Liquidez", False, "#9e9e9e", capa_irl_erl_lw, "irl_erl", solo_m15=True),
+    CapaLW("30", "Albercas (PDH/PDL · PWH/PWL)", "Liquidez", False, "#ffa726", capa_albercas_lw, "albercas", solo_m15=True),
+    CapaLW("31", "Inducement", "Liquidez", False, "#e0e0e0", capa_inducement_lw, "inducement", solo_m15=True),
+    CapaLW("32", "SMT", "Contexto", False, "#ffeb3b", capa_smt_lw, "smt", solo_m15=True),
     CapaLW("35", "Trendline de liquidez", "Fase 3", False, GRIS, _capa_futura_lw("trendline_liquidez", GRIS),
            "trendline_liquidez"),
     CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", _capa_futura_lw("wick_poi", "#a1887f"), "wick_poi"),
@@ -999,27 +1012,42 @@ def _orden_num(num):
 RUTA_LIBRERIA = os.path.join(LAB, "vendor", "lightweight-charts.standalone.production.js")
 
 
-def datos_visor(dfs, res, elementos, texto_titulo, max_capa=4):
-    """JSON que consume la página: velas, ATR y una entrada por capa de REGISTRO_LW con sus primitivas.
-    Una capa sin implementar sale igual, con `pendiente` y sin primitivas."""
-    df = dfs["M15"]
-    v = Vista(dfs, res, elementos, len(df), max_capa, 0)
+def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa):
+    """Datos de una temporalidad: sus velas, su ATR y una entrada por capa con sus primitivas.
+    Una capa sin implementar sale con `pendiente`; una que el núcleo solo calcula en M15, con `solo_m15` en H1/H4
+    (ambas sin primitivas); las zonas H1/H4 (#27, #27b) no salen en H1/H4."""
+    df = dfs[tf]
+    v = Vista(dfs, res, elementos, len(df), max_capa, 0, tf)
     capas = []
     for capa in sorted(REGISTRO_LW, key=lambda c: _orden_num(c.num)):
-        p = Primitivas(capa.num)
-        cuantos = capa.dibujar(v, p)
+        if tf != "M15" and capa.solo_vista_m15:
+            continue
+        p = Primitivas(capa.num, ESCALA_TF[tf])
+        bloqueada = tf != "M15" and capa.solo_m15
+        cuantos = None if bloqueada else capa.dibujar(v, p)
+        defecto = capa.por_defecto if tf == "M15" else capa.num in POR_DEFECTO_HTF
         capas.append({"num": capa.num, "nombre": capa.nombre, "grupo": capa.grupo, "color": capa.color,
-                      "por_defecto": bool(capa.por_defecto) and cuantos is not None,
-                      "pendiente": cuantos is None, "cuantos": int(cuantos or 0), "items": p.items})
+                      "por_defecto": bool(defecto) and cuantos is not None,
+                      "pendiente": cuantos is None and not bloqueada, "solo_m15": bloqueada,
+                      "cuantos": int(cuantos or 0), "items": p.items})
     return {
         "titulo": texto_titulo,
-        "atr": round(float(res["M15"]["atr"][-1]), 1),
+        "atr": round(float(res[tf]["atr"][-1]), 1),
         "velas": [[int(t.timestamp()), round(float(o), 6), round(float(h), 6), round(float(l), 6), round(float(c), 6)]
                   for t, o, h, l, c in zip(df.index, df["open"], df["high"], df["low"], df["close"])],
-        "vela_s": int(VELA.total_seconds()),
-        "velas_iniciales": CONFIG_VISOR["VELAS_INICIALES"],
-        "grupos": list(GRUPOS),
+        "velas_iniciales": CONFIG_VISOR["VELAS_INICIALES_TF"][tf],
         "capas": capas,
+    }
+
+
+def datos_visor(dfs, res, elementos, titulos, max_capa=4):
+    """JSON que consume la página: una entrada por temporalidad (M15, H1, H4) con velas, ATR y capas.
+    `titulos`: texto o dict {tf: texto}."""
+    titulo_de = (lambda tf: titulos[tf]) if isinstance(titulos, dict) else (lambda tf: titulos)
+    return {
+        "titulo": titulo_de("M15"),
+        "tfs": {tf: datos_tf(dfs, res, elementos, tf, titulo_de(tf), max_capa) for tf in TFS_VISOR},
+        "grupos": list(GRUPOS),
         "reglas": LEYENDA_REGLAS,
     }
 
@@ -1049,6 +1077,7 @@ PAGINA = """<!doctype html>
  #capas h4{margin:6px 0 2px;font-size:.7rem;font-weight:600;color:#8ab4d8;text-transform:uppercase;letter-spacing:.04em}
  #capas .capa{display:flex;align-items:center;gap:5px;padding:1px 0;cursor:pointer;user-select:none;white-space:nowrap}
  #capas .capa.pendiente{color:#666;cursor:default}
+ #capas .zoom{color:#888;font-size:.72rem}
  #capas .tira{width:12px;height:3px;border-radius:1px;flex:none}
  #capas .ayuda{color:#888;font-size:.7rem;margin-top:5px;white-space:normal}
  #capas details{margin-top:5px;border-top:1px solid #333;padding-top:3px;color:#bbb;font-size:.72rem}
@@ -1057,7 +1086,9 @@ PAGINA = """<!doctype html>
       border:1px solid #555;border-radius:4px;padding:4px 7px;font-size:.76rem;line-height:1.35;max-width:320px}
 </style></head><body>
 <div id="barra">
- <span class="tit">__TITULO__</span><span class="tit" id="atr"></span>
+ <span class="tit" id="tit">__TITULO__</span><span class="tit" id="atr"></span>
+ <span class="grupo">Temporalidad:
+  <button data-tf="M15">M15</button><button data-tf="H1">H1</button><button data-tf="H4">H4</button></span>
  <span class="grupo">Velas visibles:
   <button data-n="100">100</button><button data-n="200">200</button><button data-n="400">400</button>
   <button data-n="800">800</button><button data-n="0">Todas</button></span>
@@ -1070,10 +1101,12 @@ PAGINA = """<!doctype html>
 <script>__LIBRERIA__</script>
 <script>
 var DATOS = __DATOS__;
-var VELAS = DATOS.velas, N = VELAS.length;
-var porNum = {}, estadoCapas = {};            // num -> capa / visible
-DATOS.capas.forEach(function(c){ porNum[c.num] = c; estadoCapas[c.num] = c.por_defecto; });
-document.getElementById("atr").textContent = "ATR14: " + DATOS.atr + " pts";
+var TFS = DATOS.tfs, TF = "M15", T = TFS.M15, VELAS = T.velas, N = VELAS.length;
+var porNum = {}, estadoCapas = {};            // num -> capa / visible (de la temporalidad activa)
+var ESTADOS = {}, PRIMS = {}, VISTAS = {};    // por temporalidad: estado de capas, primitivas y zoom guardado
+Object.keys(TFS).forEach(function(tf){
+  ESTADOS[tf] = {}; TFS[tf].capas.forEach(function(c){ ESTADOS[tf][c.num] = c.por_defecto; });
+});
 
 var chart = LightweightCharts.createChart(document.getElementById("grafico"), {
   autoSize: true,
@@ -1092,7 +1125,6 @@ var serie = chart.addSeries(LightweightCharts.CandlestickSeries, {
   upColor: "#26a69a", downColor: "#ef5350", borderUpColor: "#26a69a", borderDownColor: "#ef5350",
   wickUpColor: "#26a69a", wickDownColor: "#ef5350", priceLineVisible: true
 });
-serie.setData(VELAS.map(function(v){ return {time: v[0], open: v[1], high: v[2], low: v[3], close: v[4]}; }));
 var precio = chart.priceScale("right"), tiempo = chart.timeScale();
 var casilla = document.getElementById("autoescala");
 
@@ -1151,8 +1183,8 @@ function dibujarFlecha(ctx, W, H, it, color, arriba){
   if (!FLECHAS.programado){ FLECHAS.programado = true; Promise.resolve().then(reiniciarFlechas); }
 }
 
-function CapaPrim(capa){
-  var self = this; this.capa = capa; this.visible = estadoCapas[capa.num]; this.req = null;
+function CapaPrim(capa, visible){
+  var self = this; this.capa = capa; this.visible = visible; this.req = null;
   function vista(orden, pasada){
     return {zOrder: function(){ return orden; }, renderer: function(){
       return {draw: function(target){ target.useMediaCoordinateSpace(function(s){
@@ -1199,6 +1231,7 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
     } else if (k === "t" && pasada === 1){
       if (it.min_sp > sp) return;
       var tx = it.i === null ? W : xi(it.i), ty = yp(it.y);
+      if (ty !== null) ty += it.dy || 0;
       if (tx === null || ty === null || tx < -300 || tx > W + 300 || ty < -10 || ty > H + 10) return;
       escribir(ctx, textoDe(it), tx, ty, it.pos, it.tam, it.color, W, it.anclar, false);
     } else if (k === "m" && pasada === 1){
@@ -1213,14 +1246,11 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
   ctx.restore();
 };
 var prims = {};
-DATOS.capas.forEach(function(c){
-  if (c.pendiente) return;
-  prims[c.num] = new CapaPrim(c); serie.attachPrimitive(prims[c.num]);
-});
 function alCambiarCapa(num, visible){
   var p = prims[num]; if (!p) return;
   p.visible = visible; if (p.req) p.req();
   if (num === "20") Object.keys(prims).forEach(function(n){ if (prims[n].req) prims[n].req(); });
+  actualizarNotasZoom();
 }
 
 // ---- Tooltip: pos. %, prof. % y el # de cada elemento viven aquí ----
@@ -1269,7 +1299,7 @@ cont.addEventListener("mouseleave", function(){ tip.style.display = "none"; });
 // ---------------------------------------------------------------------------------------------
 // Vista y barra
 // ---------------------------------------------------------------------------------------------
-function margenDerecha(n){ return Math.max(14, Math.round((n || DATOS.velas_iniciales) * 0.07)); }
+function margenDerecha(n){ return Math.max(14, Math.round((n || T.velas_iniciales) * 0.07)); }
 function rangoPrecio(i0, i1){
   i0 = Math.max(0, Math.floor(i0)); i1 = Math.min(N - 1, Math.ceil(i1));
   var lo = Infinity, hi = -Infinity;
@@ -1289,7 +1319,7 @@ function ultimas(n){
   if (casilla.checked) precio.setAutoScale(true);
   else { var y = rangoPrecio(desde, N - 1); if (y) precio.setVisibleRange(y); }
 }
-function reiniciar(){ ultimas(DATOS.velas_iniciales); }
+function reiniciar(){ ultimas(T.velas_iniciales); }
 document.querySelectorAll("button[data-n]").forEach(function(b){
   b.addEventListener("click", function(){ ultimas(Number(b.dataset.n)); });
 });
@@ -1307,56 +1337,106 @@ function sincronizarCasilla(){ casilla.checked = !!precio.options().autoScale; }
 // Panel de capas: ordenado por # y agrupado; plegado por defecto en ventanas < 900 px
 // ---------------------------------------------------------------------------------------------
 var panel = document.getElementById("capas"), btnCapas = document.getElementById("btn-capas"), filas = {};
+function bloqueada(c){ return c.pendiente || c.solo_m15; }
 function pintarCapas(){
-  DATOS.capas.forEach(function(c){ filas[c.num].querySelector("input").checked = !c.pendiente && estadoCapas[c.num]; });
+  T.capas.forEach(function(c){ filas[c.num].querySelector("input").checked = !bloqueada(c) && estadoCapas[c.num]; });
 }
 function fijarCapa(num, visible){
-  if (porNum[num].pendiente || estadoCapas[num] === visible) return;
+  if (bloqueada(porNum[num]) || estadoCapas[num] === visible) return;
   estadoCapas[num] = visible; alCambiarCapa(num, visible);
 }
-function aplicarTodas(f){ DATOS.capas.forEach(function(c){ fijarCapa(c.num, f(c)); }); pintarCapas(); }
-var botones = document.createElement("div"); botones.className = "botones";
-[["Todas", function(){ return true; }], ["Ninguna", function(){ return false; }],
- ["Por defecto", function(c){ return c.por_defecto; }]].forEach(function(par){
-  var b = document.createElement("button"); b.textContent = par[0];
-  b.addEventListener("click", function(){ aplicarTodas(par[1]); }); botones.appendChild(b);
-});
-panel.appendChild(botones);
-DATOS.grupos.forEach(function(g){
-  var capas = DATOS.capas.filter(function(c){ return c.grupo === g; });
-  if (!capas.length) return;
-  var h = document.createElement("h4"); h.textContent = g; panel.appendChild(h);
-  capas.forEach(function(c){
-    var f = document.createElement("label"); f.className = "capa" + (c.pendiente ? " pendiente" : "");
-    f.innerHTML = '<input type="checkbox"><span class="tira" style="background:' + c.color + '"></span><span></span>';
-    var inp = f.querySelector("input"); inp.disabled = c.pendiente;
-    f.querySelector("span:last-child").textContent = "#" + c.num + " · " + c.nombre +
-      (c.pendiente ? " — pendiente" : " (" + c.cuantos + ")");
-    inp.addEventListener("change", function(e){ fijarCapa(c.num, e.target.checked); });
-    f.addEventListener("dblclick", function(e){               // doble clic = aislar; otra vez = estado por defecto
-      e.preventDefault(); if (c.pendiente) return;
-      var solo = DATOS.capas.every(function(o){ return estadoCapas[o.num] === (o.num === c.num); });
-      aplicarTodas(function(o){ return solo ? o.por_defecto : o.num === c.num; });
-    });
-    filas[c.num] = f; panel.appendChild(f);
+function aplicarTodas(f){ T.capas.forEach(function(c){ fijarCapa(c.num, f(c)); }); pintarCapas(); actualizarNotasZoom(); }
+// «(acerca el zoom)»: capa encendida con elementos que el ancho de vela actual oculta
+function actualizarNotasZoom(){
+  var sp = tiempo.options().barSpacing;
+  T.capas.forEach(function(c){
+    var f = filas[c.num]; if (!f) return;
+    var oculta = !bloqueada(c) && estadoCapas[c.num] && c.items.some(function(it){ return it.min_sp > sp; });
+    f.querySelector(".zoom").textContent = oculta ? " (acerca el zoom)" : "";
   });
+}
+function construirPanel(){
+  panel.innerHTML = ""; filas = {};
+  var botones = document.createElement("div"); botones.className = "botones";
+  [["Todas", function(){ return true; }], ["Ninguna", function(){ return false; }],
+   ["Por defecto", function(c){ return c.por_defecto; }]].forEach(function(par){
+    var b = document.createElement("button"); b.textContent = par[0];
+    b.addEventListener("click", function(){ aplicarTodas(par[1]); }); botones.appendChild(b);
+  });
+  panel.appendChild(botones);
+  DATOS.grupos.forEach(function(g){
+    var capas = T.capas.filter(function(c){ return c.grupo === g; });
+    if (!capas.length) return;
+    var h = document.createElement("h4"); h.textContent = g; panel.appendChild(h);
+    capas.forEach(function(c){
+      var f = document.createElement("label"); f.className = "capa" + (bloqueada(c) ? " pendiente" : "");
+      f.innerHTML = '<input type="checkbox"><span class="tira" style="background:' + c.color + '"></span><span class="nom"></span><span class="zoom"></span>';
+      var inp = f.querySelector("input"); inp.disabled = bloqueada(c);
+      f.querySelector(".nom").textContent = "#" + c.num + " · " + c.nombre +
+        (c.pendiente ? " — pendiente" : c.solo_m15 ? " — solo M15" : " (" + c.cuantos + ")");
+      inp.addEventListener("change", function(e){ fijarCapa(c.num, e.target.checked); });
+      f.addEventListener("dblclick", function(e){             // doble clic = aislar; otra vez = estado por defecto
+        e.preventDefault(); if (bloqueada(c)) return;
+        var solo = T.capas.every(function(o){ return estadoCapas[o.num] === (o.num === c.num); });
+        aplicarTodas(function(o){ return solo ? o.por_defecto : o.num === c.num; });
+      });
+      filas[c.num] = f; panel.appendChild(f);
+    });
+  });
+  var ayuda = document.createElement("div"); ayuda.className = "ayuda";
+  ayuda.textContent = "Doble clic en una capa = aislarla (otra vez, estado por defecto). El # es la fila de la hoja de comparativa. Cada temporalidad guarda sus capas y su zoom.";
+  panel.appendChild(ayuda);
+  var det = document.createElement("details"); det.innerHTML = "<summary>Leyenda R1–R4</summary><div></div>";
+  det.querySelector("div").innerHTML = DATOS.reglas; panel.appendChild(det);
+  pintarCapas(); actualizarNotasZoom();
+}
+function alternarPanel(abrir){ panel.classList.toggle("abierto", abrir); btnCapas.classList.toggle("act", abrir); }
+btnCapas.addEventListener("click", function(){ alternarPanel(!panel.classList.contains("abierto")); });
+tiempo.subscribeVisibleLogicalRangeChange(function(){ actualizarNotasZoom(); });
+
+// ---------------------------------------------------------------------------------------------
+// Temporalidad: cada una guarda su propio estado de capas y su propio zoom
+// ---------------------------------------------------------------------------------------------
+function cambiarTf(tf){
+  if (PRIMS[TF]){
+    if (tf === TF) return;
+    var r = tiempo.getVisibleLogicalRange();
+    VISTAS[TF] = {rango: r, auto: !!precio.options().autoScale, precio: precio.getVisibleRange()};
+    Object.keys(PRIMS[TF]).forEach(function(n){ serie.detachPrimitive(PRIMS[TF][n]); });
+  }
+  TF = tf; T = TFS[tf]; VELAS = T.velas; N = VELAS.length; estadoCapas = ESTADOS[tf]; porNum = {};
+  T.capas.forEach(function(c){ porNum[c.num] = c; });
+  serie.setData(VELAS.map(function(v){ return {time: v[0], open: v[1], high: v[2], low: v[3], close: v[4]}; }));
+  if (!PRIMS[tf]){
+    PRIMS[tf] = {};
+    T.capas.forEach(function(c){ if (!bloqueada(c)) PRIMS[tf][c.num] = new CapaPrim(c, estadoCapas[c.num]); });
+  }
+  prims = PRIMS[tf];
+  Object.keys(prims).forEach(function(n){ serie.attachPrimitive(prims[n]); });
+  document.getElementById("tit").textContent = T.titulo;
+  document.getElementById("atr").textContent = "ATR14: " + T.atr + " pts";
+  document.querySelectorAll("button[data-tf]").forEach(function(b){ b.classList.toggle("act", b.dataset.tf === tf); });
+  construirPanel();
+  var g = VISTAS[tf];
+  if (g && g.rango){
+    tiempo.setVisibleLogicalRange(g.rango);
+    if (g.auto) precio.setAutoScale(true); else if (g.precio) precio.setVisibleRange(g.precio);
+    casilla.checked = g.auto;
+  } else reiniciar();
+}
+document.querySelectorAll("button[data-tf]").forEach(function(b){
+  b.addEventListener("click", function(){ cambiarTf(b.dataset.tf); });
 });
-var ayuda = document.createElement("div"); ayuda.className = "ayuda";
-ayuda.textContent = "Doble clic en una capa = aislarla (otra vez, estado por defecto). El # es la fila de la hoja de comparativa.";
-panel.appendChild(ayuda);
-var det = document.createElement("details"); det.innerHTML = "<summary>Leyenda R1–R4</summary><div></div>";
-det.querySelector("div").innerHTML = DATOS.reglas; panel.appendChild(det);
-pintarCapas();
-var hashCapas = location.hash.match(/capas=([^&]*)/);        // #capas=todas | #capas=12,13,16: estado inicial (pruebas)
+
+// #tf=H4 y #capas=todas | #capas=12,13: estado inicial (pruebas)
+var hashTf = location.hash.match(/tf=(M15|H1|H4)/);
+cambiarTf(hashTf ? hashTf[1] : "M15");
+var hashCapas = location.hash.match(/capas=([^&]*)/);
 if (hashCapas){
   var pedidas = decodeURIComponent(hashCapas[1]).split(",");
   aplicarTodas(function(c){ return pedidas[0] === "todas" || pedidas.indexOf(c.num) >= 0; });
 }
-function alternarPanel(abrir){ panel.classList.toggle("abierto", abrir); btnCapas.classList.toggle("act", abrir); }
-btnCapas.addEventListener("click", function(){ alternarPanel(!panel.classList.contains("abierto")); });
 alternarPanel(window.innerWidth >= 900);
-
-reiniciar();
 </script>
 </body></html>
 """
@@ -1415,8 +1495,9 @@ def principal(argv=None):
     print(f"🧠 Núcleo sobre {len(dfs['M15'])} velas M15 hasta {t_fin:%Y-%m-%d %H:%M} UTC...", flush=True)
     res, elementos = analizar(dfs)
     texto = titulo(args.simbolo, dfs, res, t_fin)
+    textos = {tf: titulo(args.simbolo, dfs, res, t_fin, tf) for tf in TFS_VISOR}
     os.makedirs(DIR_VISOR, exist_ok=True)
-    datos = datos_visor(dfs, res, elementos, texto, args.max_capa)
+    datos = datos_visor(dfs, res, elementos, textos, args.max_capa)
     ruta_html = os.path.join(DIR_VISOR, f"visor_{args.simbolo}.html")
     with open(ruta_html, "w", encoding="utf-8") as f:
         f.write(pagina(datos))
