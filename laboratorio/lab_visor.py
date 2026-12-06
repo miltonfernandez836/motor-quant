@@ -632,7 +632,7 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
 MIN_SP = {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5, "fvg_texto": 6}
 ESCALA_TF = {"M15": 1.0, "H1": 1.2, "H4": 1.5}                    # tamaño de marcadores y textos por temporalidad
 TFS_VISOR = ("M15", "H1", "H4")
-POR_DEFECTO_HTF = {"12", "13", "21"}     # capas encendidas al abrir, igual en M15, H1 y H4 (nombre histórico)
+POR_DEFECTO_HTF = {"12", "13", "14b", "21", "35f"}     # capas encendidas al abrir, igual en M15, H1 y H4 (nombre histórico)
 RULE_NOMBRE = {"R1": "barrió liquidez", "R2": "rompió con cuerpo", "R3": "retroceso interno", "R4": "sin mitigar"}
 GRUPOS = ("Base", "Zonas", "Vida", "Contexto", "Liquidez", "Fase 3")
 
@@ -703,8 +703,10 @@ def _flecha_txt(v, z, rotulo):
 def _capa_ob(tipo):
     def dibujar(v, p):
         zonas = [(n, z) for n, z in v.vivas if z["tipo"] == tipo]
+        en_14b = {id(par[1]) for par in pares_ob_fvg(v)}      # los OB que #14b ya dibuja (OB + FVG en amarillo)
         for n, z in zonas:
             rgb = RGB[z["dir"]]
+            antes = len(p.items)
             p.rect(z["idx_ob"], None, z["bajo"], z["alto"],
                    relleno=f"rgba({rgb},{0.38 if z['estado'] == 'fresca' else 0.12})",
                    linea=f"rgba({rgb},0.95)", ancho=1.5, dash=None if tipo == "Extremo" else [2, 3],
@@ -713,6 +715,9 @@ def _capa_ob(tipo):
             # #20 (X/4), #21 (DIV) y #21b (RSI)
             p.texto(z["idx_ob"], z["alto"], f"{n} · {'EXT' if tipo == 'Extremo' else 'DEC'}", "#ffffff", "tr", 11,
                     anclar=True)
+            if id(z) in en_14b:           # con #14b encendida no se pinta dos veces (flecha y etiqueta incluidas)
+                for it in p.items[antes:]:
+                    it["oculta_con"] = ["14b"]
         return len(zonas)
     return dibujar
 
@@ -989,6 +994,7 @@ def capa_ob_fvg_lw(v, p):
         sep = f"separación OB–FVG: {pts:.1f} pts ({atr:.2f} ATR)"
         p.rect(z["idx_ob"], fin_ob, z["bajo"], z["alto"], relleno=f"rgba({AMARILLO},0.14)",
                linea=f"rgba({AMARILLO},0.95)", ancho=1.4, dash=None if viva else [2, 3], min_h=4,
+               flecha=_flecha_txt(v, z, str(n)) if viva else None,
                tip=p.tip(f"{n} · {tipo} + FVG ligado<br>{detalle(z)}<br>{sep}"))
         p.rect(e["idx_ini"], fin_fvg(e, h, l), e["bajo"], e["alto"], linea=f"rgba({AMARILLO},{trazo})", ancho=1.2,
                patron=f"rgba({AMARILLO},{trazo})", min_w=10,
@@ -1167,6 +1173,8 @@ def capa_emas_lw(v, p):
         if e["clase"] == "serie":
             p.serie(0, e["serie"], COLOR_EMA.get(e["periodo"], "#fff59d"), 1.2)
         elif e["clase"] == "toque":
+            if e["ema"] == 7:                  # la EMA 7 no lleva círculos
+                continue
             p.marcador(e["idx"], e["precio"], "circulo", COLOR_EMA[e["ema"]], 5, min_sp=MIN_SP["estructura"],
                        tip=p.tip(f"El cierre toca la EMA {e['ema']} · {e['precio']:.1f}"))
             marcas += 1
@@ -1331,7 +1339,7 @@ REGISTRO_LW = (
     CapaLW("12", "OB Extremo", "Zonas", True, "#26a69a", _capa_ob("Extremo")),
     CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
     CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg"),
-    CapaLW("14b", "OB + FVG", "Zonas", False, "#80deea", capa_ob_fvg_lw, "fvg"),
+    CapaLW("14b", "OB + FVG", "Zonas", True, "#80deea", capa_ob_fvg_lw, "fvg"),
     CapaLW("21", "RSI + divergencia", "Zonas", True, "#ce93d8", capa_rsi_divergencia),
     CapaLW("23", "Resultado del OB", "Vida", False, "#80cbc4", capa_resultado_lw),
     CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1"), solo_vista_m15=True),
@@ -1346,7 +1354,7 @@ REGISTRO_LW = (
     CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", capa_fvg_invertido_lw, "fvg_breaker"),
     CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", capa_ruptura_falsa_lw, "modelos_trampa"),
     CapaLW("35e", "Figuras", "Fase 3", False, "#dce775", capa_figuras_lw, "figuras"),
-    CapaLW("35f", "EMAs 7 / 50 / 200", "Fase 3", False, "#ffee58", capa_emas_lw, "emas"),
+    CapaLW("35f", "EMAs 7 / 50 / 200", "Fase 3", True, "#ffee58", capa_emas_lw, "emas"),
 )
 
 
@@ -1432,6 +1440,9 @@ PAGINA = """<!doctype html>
  #capas .ayuda{color:#888;font-size:.7rem;margin-top:5px;white-space:normal}
  #capas details{margin-top:5px;border-top:1px solid #333;padding-top:3px;color:#bbb;font-size:.72rem}
  #capas summary{cursor:pointer;color:#cfd8dc}
+ #ley35f{position:absolute;z-index:5;right:74px;top:12px;max-width:215px;display:none;pointer-events:none;background:rgba(18,18,18,.88);
+         color:#ddd;border:1px solid #444;border-radius:4px;padding:5px 8px;font-size:.72rem;line-height:1.55}
+ #ley35f svg{vertical-align:middle;margin-right:5px}
  #tip{position:absolute;z-index:6;display:none;pointer-events:none;background:rgba(18,18,18,.95);color:#eee;
       border:1px solid #555;border-radius:4px;padding:4px 7px;font-size:.76rem;line-height:1.35;max-width:320px}
 </style></head><body>
@@ -1447,7 +1458,15 @@ PAGINA = """<!doctype html>
   <label><input type="checkbox" id="autoescala" checked>Autoescala vertical</label>
   <button id="btn-capas">Capas</button></span>
 </div>
-<div id="cuerpo"><div id="grafico"></div><div id="capas"></div><div id="tip"></div></div>
+<div id="cuerpo"><div id="grafico"></div><div id="capas"></div><div id="tip"></div>
+ <div id="ley35f">
+  <div><svg width="22" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="#ffee58" stroke-width="2"/></svg>EMA 7</div>
+  <div><svg width="22" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="#42a5f5" stroke-width="2"/></svg>EMA 50</div>
+  <div><svg width="22" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="#ef5350" stroke-width="2"/></svg>EMA 200</div>
+  <div><svg width="22" height="12"><circle cx="11" cy="6" r="4" fill="#42a5f5"/></svg>el precio está cerca de la EMA 50 o 200 (posible rebote)</div>
+  <div><svg width="22" height="12"><polygon points="11,1 17,6 11,11 5,6" fill="#fafafa"/></svg>dos EMAs ya se cruzaron</div>
+  <div><svg width="22" height="12"><polygon points="11,1 17,6 11,11 5,6" fill="none" stroke="#fafafa" stroke-width="1.3"/></svg>dos EMAs están por cruzarse</div>
+ </div></div>
 <script>__LIBRERIA__</script>
 <script>
 var DATOS = __DATOS__;
@@ -1643,7 +1662,11 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
   ctx.restore();
 };
 var prims = {};
+function actualizarLeyenda(){            // leyenda de #35f: solo con la capa encendida (y disponible)
+  document.getElementById("ley35f").style.display = (porNum["35f"] && !bloqueada(porNum["35f"]) && estadoCapas["35f"]) ? "block" : "none";
+}
 function alCambiarCapa(num, visible){
+  if (num === "35f") actualizarLeyenda();
   if (num === "21") mostrarRSI(visible);
   var p = prims[num]; if (!p) return;
   p.visible = visible; if (p.req) p.req();
@@ -1842,6 +1865,7 @@ function cambiarTf(tf){
   document.getElementById("atr").textContent = "ATR14: " + T.atr + " pts";
   document.querySelectorAll("button[data-tf]").forEach(function(b){ b.classList.toggle("act", b.dataset.tf === tf); });
   construirPanel();
+  actualizarLeyenda();
   var g = VISTAS[tf];
   if (g && g.rango){
     tiempo.setVisibleLogicalRange(g.rango);

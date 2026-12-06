@@ -315,7 +315,7 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
     assert [max(c.x) for c in cajas] == [m15["index"][t["idx_fin"]].strftime(visor.FMT) for t in cerrados]
 
 
-POR_DEFECTO_LW = {"12", "13", "21"}
+POR_DEFECTO_LW = {"12", "13", "14b", "21", "35f"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
 FASE3_HECHAS = set(FASE3_LW)        # las que ya calcula el núcleo; el resto sale «pendiente»
 NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b",
@@ -711,7 +711,7 @@ def test_bos_lg_y_cdc_salen_completos_y_solo_max_capa_los_limita(mundo):
 def test_14b_solo_ob_con_fvg_ligado_juntos_y_dependientes_de_la_23(mundo, datos):
     res = mundo[1]["M15"]
     capa = _capa_lw(datos, "14b")
-    assert not capa["por_defecto"] and not capa["pendiente"]
+    assert capa["por_defecto"] and not capa["pendiente"]
     vivas = visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]
     terminadas = [z for z in res["zonas"] if z["estado"] in ("mitigada", "invalidada", "vencida")]
     cerca = lambda z: z["fvg"] is not None and visor.separacion_ob_fvg(z) <= visor.CONFIG_VISOR[
@@ -752,16 +752,17 @@ def test_14b_solo_ob_con_fvg_ligado_juntos_y_dependientes_de_la_23(mundo, datos)
         assert all(re.fullmatch(r"\d+ · (EXT|DEC)", it["txt"]) for it in _capa_lw(datos, num)["items"] if it["k"] == "t")
 
 
-def test_por_defecto_solo_ob_extremo_decisional_y_rsi_en_las_tres_temporalidades(completo):
+def test_por_defecto_ob_ob_fvg_rsi_y_emas_en_las_tres_temporalidades(completo):
     for tf in ("M15", "H1", "H4"):
         capas = completo["tfs"][tf]["capas"]
-        assert {c["num"] for c in capas if c["por_defecto"]} == {"12", "13", "21"}, tf
-        apagadas = {c["num"] for c in capas} - {"12", "13", "21"}
+        assert {c["num"] for c in capas if c["por_defecto"]} == {"12", "13", "14b", "21", "35f"}, tf
+        apagadas = {c["num"] for c in capas} - {"12", "13", "14b", "21", "35f"}
         assert all(not c["por_defecto"] for c in capas if c["num"] in apagadas)
         assert {"8", "9"} <= apagadas                                      # CDC y TR de trabajo ya no arrancan encendidas
         assert next(c for c in capas if c["num"] == "21")["panel"]["serie"]   # el panel del RSI trae su serie
     pagina = visor.pagina(completo)
-    assert '["Por defecto", function(c){ return c.por_defecto; }]' in pagina    # el botón usa ese mismo estado
+    assert '["Por defecto", function(c){ return c.por_defecto; }]' in pagina
+    assert visor.POR_DEFECTO_HTF == {"12", "13", "14b", "21", "35f"}    # el botón usa ese mismo estado
 
 
 def test_lineas_de_liquidez_sin_tope_y_terminan_donde_el_precio_las_corta(mundo, datos):
@@ -797,13 +798,12 @@ def test_lineas_de_liquidez_sin_tope_y_terminan_donde_el_precio_las_corta(mundo,
 def test_35f_emas_dibuja_series_toques_y_cruces_en_las_tres_temporalidades(mundo, completo):
     for tf in ("M15", "H1", "H4"):
         capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["35f"]
-        assert not capa["pendiente"] and not capa["solo_m15"] and not capa["por_defecto"]
+        assert not capa["pendiente"] and not capa["solo_m15"] and capa["por_defecto"]
         series = [it for it in capa["items"] if it["k"] == "s"]
         assert [it["color"] for it in series] == ["#ffee58", "#42a5f5", "#ef5350"]
         assert all(len(it["ys"]) == len(completo["tfs"][tf]["velas"]) for it in series)
         marcas = [it for it in capa["items"] if it["k"] == "m"]
         assert {it["forma"] for it in marcas} <= {"circulo", "diamante", "diamante_v"}
-        assert marcas
         assert {it["color"] for it in marcas if it["forma"] == "circulo"} <= {"#ffee58", "#42a5f5", "#ef5350"}
         assert capa["cuantos"] == len(marcas) + 3
 
@@ -924,3 +924,39 @@ def test_14b_cuenta_solo_los_pares_filtrados_y_los_ob_alejados_siguen_en_12_y_13
         con_fvg = [z for _, z in v.vivas + v.terminadas if z["fvg"] is not None]
         assert capa["14b"]["cuantos"] == len(visor.pares_ob_fvg(v)) <= len(con_fvg)
         assert capa["12"]["cuantos"] + capa["13"]["cuantos"] == len(v.vivas)             # #12/#13 no cambian
+
+
+def test_con_14b_encendida_12_y_13_no_pintan_los_ob_que_ya_dibuja_14b(mundo, completo):
+    pagina = visor.pagina(completo)
+    assert "ocultoPorOtras" in pagina
+    for tf in ("M15", "H1", "H4"):
+        capas = {c["num"]: c for c in completo["tfs"][tf]["capas"]}
+        v = visor.Vista(mundo[0], mundo[1], mundo[2] if tf == "M15" else {"fvg": visor.smc.capa_fvg(
+            mundo[0][tf], mundo[1][tf]["atr"], 0.3)}, len(mundo[0][tf]), 4, 0, tf)
+        pares_vivos = [p for p in visor.pares_ob_fvg(v) if p[5]]
+        ocultos = [it for num in ("12", "13") for it in capas[num]["items"] if it.get("oculta_con")]
+        assert all(it["oculta_con"] == ["14b"] for it in ocultos)
+        # cada OB de #14b tiene su caja y su etiqueta ocultables (flecha incluida) en #12/#13
+        assert sum(1 for it in ocultos if it["k"] == "r") == len(pares_vivos)
+        assert sum(1 for it in ocultos if it["k"] == "t") == len(pares_vivos)
+        # los demás OB de #12/#13 se pintan siempre
+        todas = [it for num in ("12", "13") for it in capas[num]["items"] if it["k"] == "r"]
+        assert len(todas) == len(v.vivas)
+
+
+def test_35f_sin_circulos_de_la_ema_7_cruces_blancos_y_leyenda_solo_con_la_capa_encendida(completo):
+    for tf in ("M15", "H1", "H4"):
+        capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["35f"]
+        marcas = [it for it in capa["items"] if it["k"] == "m"]
+        assert {it["forma"] for it in marcas} <= {"circulo", "diamante", "diamante_v"}
+        assert not any(it["forma"] == "circulo" and it["color"] == "#ffee58" for it in marcas)   # EMA 7 sin círculos
+        assert {it["color"] for it in marcas if it["forma"] == "circulo"} <= {"#42a5f5", "#ef5350"}
+        assert {it["color"] for it in marcas if it["forma"] != "circulo"} <= {"#fafafa"}
+        assert [it["color"] for it in capa["items"] if it["k"] == "s"] == ["#ffee58", "#42a5f5", "#ef5350"]
+    pagina = visor.pagina(completo)
+    assert 'id="ley35f"' in pagina and "display:none" in pagina.split("#ley35f{")[1].split("}")[0]
+    for texto in ("EMA 7", "EMA 50", "EMA 200", "posible rebote", "dos EMAs ya se cruzaron", "por cruzarse"):
+        assert texto in pagina
+    # la leyenda solo se muestra con #35f encendida: lo decide actualizarLeyenda() según el estado de la capa
+    assert 'style.display = (porNum["35f"]' in pagina and 'estadoCapas["35f"]) ? "block" : "none"' in pagina
+    assert pagina.count("actualizarLeyenda();") >= 2                      # al cambiar de capa y de temporalidad
