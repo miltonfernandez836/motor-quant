@@ -315,7 +315,7 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
     assert [max(c.x) for c in cajas] == [m15["index"][t["idx_fin"]].strftime(visor.FMT) for t in cerrados]
 
 
-POR_DEFECTO_LW = {"8", "9", "12", "13"}
+POR_DEFECTO_LW = {"12", "13", "21"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
 NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b",
               "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
@@ -367,7 +367,7 @@ def test_el_json_trae_primitivas_por_capa_y_cada_tooltip_lleva_su_numero(datos):
                 assert it["tip"].startswith(f"#{c['num']} · "), (c["num"], it["tip"])
     assert {"9b", "10"}.isdisjoint(c["num"] for c in datos["capas"])               # fundidas en #9
     vivas = _capa_lw(datos, "12")["cuantos"] + _capa_lw(datos, "13")["cuantos"]
-    assert not _capa_lw(datos, "21")["por_defecto"]
+    assert _capa_lw(datos, "21")["por_defecto"]
     assert {"20", "21b"}.isdisjoint(c["num"] for c in datos["capas"])
 
 
@@ -487,7 +487,7 @@ def test_capa_21_trae_el_rsi_en_un_panel_y_la_divergencia_en_precio_y_rsi(mundo,
     for z in zonas:                      # la línea une los dos extremos que comparó el núcleo
         assert any(it["k"] == "l" and (it["i0"], it["i1"]) == (z["div_ref"]["idx_previo"], z["div_ref"]["idx"])
                    for it in capa["items"])
-    assert not _capa_lw(datos, "21")["por_defecto"]
+    assert _capa_lw(datos, "21")["por_defecto"]
 
 
 def test_fvg_sin_tope_en_las_tres_temporalidades_y_zonas_en_toda_la_ventana(completo):
@@ -575,9 +575,7 @@ def test_estado_por_defecto_en_h1_y_h4_y_capas_solo_m15(completo):
         nums = {c["num"] for c in capas}
         assert "27" not in nums and "27b" not in nums                       # zonas H1/H4: solo tienen sentido en M15
         encendidas = {c["num"] for c in capas if c["por_defecto"]}
-        # las pedidas por defecto (si la temporalidad tiene datos de esa capa)
-        assert encendidas <= visor.POR_DEFECTO_HTF == {"2", "4", "5", "8", "9", "12", "13"}
-        assert {"2", "4"} <= encendidas
+        assert encendidas == visor.POR_DEFECTO_HTF == POR_DEFECTO_LW      # mismo estado por defecto en las tres
         bloqueadas = {c["num"] for c in capas if c["solo_m15"]}
         assert bloqueadas == SOLO_M15
         for c in capas:
@@ -732,3 +730,15 @@ def test_14b_solo_ob_con_fvg_ligado_juntos_y_dependientes_de_la_23(mundo, datos)
     # #12 y #13 siguen con la etiqueta mínima
     for num in ("12", "13"):
         assert all(re.fullmatch(r"\d+ · (EXT|DEC)", it["txt"]) for it in _capa_lw(datos, num)["items"] if it["k"] == "t")
+
+
+def test_por_defecto_solo_ob_extremo_decisional_y_rsi_en_las_tres_temporalidades(completo):
+    for tf in ("M15", "H1", "H4"):
+        capas = completo["tfs"][tf]["capas"]
+        assert {c["num"] for c in capas if c["por_defecto"]} == {"12", "13", "21"}, tf
+        apagadas = {c["num"] for c in capas} - {"12", "13", "21"}
+        assert all(not c["por_defecto"] for c in capas if c["num"] in apagadas)
+        assert {"8", "9"} <= apagadas                                      # CDC y TR de trabajo ya no arrancan encendidas
+        assert next(c for c in capas if c["num"] == "21")["panel"]["serie"]   # el panel del RSI trae su serie
+    pagina = visor.pagina(completo)
+    assert '["Por defecto", function(c){ return c.por_defecto; }]' in pagina    # el botón usa ese mismo estado

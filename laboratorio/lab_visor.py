@@ -627,7 +627,7 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
 MIN_SP = {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5, "fvg_texto": 6}
 ESCALA_TF = {"M15": 1.0, "H1": 1.2, "H4": 1.5}                    # tamaño de marcadores y textos por temporalidad
 TFS_VISOR = ("M15", "H1", "H4")
-POR_DEFECTO_HTF = {"2", "4", "5", "8", "9", "12", "13"}           # capas encendidas en H1 y H4
+POR_DEFECTO_HTF = {"12", "13", "21"}     # capas encendidas al abrir, igual en M15, H1 y H4 (nombre histórico)
 RULE_NOMBRE = {"R1": "barrió liquidez", "R2": "rompió con cuerpo", "R3": "retroceso interno", "R4": "sin mitigar"}
 GRUPOS = ("Base", "Zonas", "Vida", "Contexto", "Liquidez", "Fase 3")
 
@@ -1131,13 +1131,13 @@ REGISTRO_LW = (
     CapaLW("5", "Strong / Weak point", "Base", False, "#ba68c8", capa_strong_weak_lw),
     CapaLW("6", "BOS", "Base", False, "#4dd0e1", _capa_evento("BOS", "#4dd0e1", "BOS")),
     CapaLW("7", "LG barrido de liquidez", "Base", False, "#e0e0e0", capa_lg),
-    CapaLW("8", "CDC", "Base", True, "#ff9800", _capa_evento("CDC", "#ff9800", "CDC")),
-    CapaLW("9", "TR de trabajo + 50%", "Base", True, "#ffd54f", capa_tr_trabajo_lw),
+    CapaLW("8", "CDC", "Base", False, "#ff9800", _capa_evento("CDC", "#ff9800", "CDC")),
+    CapaLW("9", "TR de trabajo + 50%", "Base", False, "#ffd54f", capa_tr_trabajo_lw),
     CapaLW("12", "OB Extremo", "Zonas", True, "#26a69a", _capa_ob("Extremo")),
     CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
     CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg"),
     CapaLW("14b", "OB + FVG", "Zonas", False, "#80deea", capa_ob_fvg_lw, "fvg"),
-    CapaLW("21", "RSI + divergencia", "Zonas", False, "#ce93d8", capa_rsi_divergencia),
+    CapaLW("21", "RSI + divergencia", "Zonas", True, "#ce93d8", capa_rsi_divergencia),
     CapaLW("23", "Resultado del OB", "Vida", False, "#80cbc4", capa_resultado_lw),
     CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1"), solo_vista_m15=True),
     CapaLW("27b", "Zonas H4", "Contexto", False, "#ab47bc", _capa_zonas_tf_lw("H4"), solo_vista_m15=True),
@@ -1180,7 +1180,7 @@ def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa, tope_estructura=No
         p = Primitivas(capa.num, ESCALA_TF[tf])
         bloqueada = tf != "M15" and capa.solo_m15
         cuantos = None if bloqueada else capa.dibujar(v, p)
-        defecto = capa.por_defecto if tf == "M15" else capa.num in POR_DEFECTO_HTF
+        defecto = capa.num in POR_DEFECTO_HTF
         capas.append({"num": capa.num, "nombre": capa.nombre, "grupo": capa.grupo, "color": capa.color,
                       "por_defecto": bool(defecto) and cuantos is not None,
                       "pendiente": cuantos is None and not bloqueada, "solo_m15": bloqueada,
