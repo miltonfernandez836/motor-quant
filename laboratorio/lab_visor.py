@@ -642,10 +642,12 @@ class Primitivas:
                            "y1": float(y0 if y1 is None else y1), "color": color, "w": ancho, "dash": dash,
                            "tip": tip})
 
-    def texto(self, i, y, txt, color, pos="tr", tam=11, min_sp=0, txt_sin=None, sw=None, anclar=False, dy=0):
+    def texto(self, i, y, txt, color, pos="tr", tam=11, min_sp=0, txt_sin=None, sw=None, anclar=False, dy=0,
+              choque=0, orden=0):
         """pos: t/b centrado encima/debajo · tr/tl/br/bl: a la derecha/izquierda del punto, encima/debajo · r/l."""
         self.items.append({"k": "t", "i": None if i is None else int(i), "y": float(y), "txt": txt, "color": color,
-                           "pos": pos, "tam": round(tam * self.escala, 1), "min_sp": min_sp, "txt_sin": txt_sin, "sw": sw, "anclar": anclar, "dy": dy})
+                           "pos": pos, "tam": round(tam * self.escala, 1), "min_sp": min_sp, "txt_sin": txt_sin, "sw": sw, "anclar": anclar, "dy": dy,
+                           "choque": choque, "orden": orden})
 
     def marcador(self, i, y, forma, color, tam=7, txt=None, pos="t", tip=None, min_sp=0, dy=0, borde=None):
         self.items.append({"k": "m", "i": int(i), "y": float(y), "forma": forma, "color": color, "tam": round(tam * self.escala, 1),
@@ -724,15 +726,42 @@ def capa_estructura(v, p):
     return len(etiquetados)
 
 
+NOMBRE_PUNTO = {"strong_low": "Strong L", "strong_high": "Strong H", "weak_high": "Weak H", "weak_low": "Weak L"}
+
+
+def fines_puntos(puntos, cierres):
+    """Vela donde termina cada Strong/Weak (None = vigente, llega al borde derecho). Termina en la primera de:
+    (a) lo reemplaza un punto nuevo del mismo tipo (BOS/CDC: `conocido_en` posterior), (b) una vela cierra más
+    allá de él (por encima de un high, por debajo de un low), contando desde la vela en que el núcleo lo
+    registra (la del BOS/CDC). Solo usa los eventos que el núcleo ya registra: no hay reglas nuevas."""
+    fines = []
+    for k, q in enumerate(puntos):
+        t0 = q["conocido_en"]
+        reemplazo = next((o["conocido_en"] for o in puntos[k + 1:]
+                          if o["tipo"] == q["tipo"] and o["conocido_en"] > t0), None)
+        signo = 1 if q["tipo"].endswith("high") else -1
+        cierre = next((j for j in range(t0, len(cierres)) if signo * (cierres[j] - q["precio"]) > 0), None)
+        candidatos = [x for x in (reemplazo, cierre) if x is not None]
+        fines.append((min(candidatos), "reemplazado" if min(candidatos) == reemplazo else "cierre") if candidatos
+                     else (None, "vigente"))
+    return fines
+
+
 def capa_strong_weak_lw(v, p):
-    puntos = v.m15["puntos"][-v.tope(CONFIG_VISOR["STRONG_WEAK_ULTIMOS"]):]
-    nombres = {"strong_low": "Strong L", "strong_high": "Strong H", "weak_high": "Weak H", "weak_low": "Weak L"}
-    for q in puntos:
+    """#5: los últimos N puntos (--max-capa; 0 = todos), cada uno desde su vela de origen hasta donde termina.
+    La etiqueta va pegada al extremo derecho de su línea; el JS descarta la más antigua si chocan (< 12 px)."""
+    puntos = v.m15["puntos"]
+    fines = fines_puntos(puntos, v.df["close"].to_numpy(float))
+    ultimos = range(len(puntos)) if v.max_capa == 0 else range(max(0, len(puntos) - v.max_capa), len(puntos))
+    for k in ultimos:
+        q, (fin, motivo) = puntos[k], fines[k]
         fuerte = q["tipo"].startswith("strong")
-        p.linea(q["idx"], None, q["precio"], color="#ba68c8", ancho=1.2 if fuerte else 1, dash=None if fuerte else [4, 3],
-                tip=p.tip(f"{nombres[q['tipo']]} · {q['precio']:.1f}"))
-        p.texto(None, q["precio"], nombres[q["tipo"]], "#ce93d8", "tl", 10)
-    return len(puntos)
+        quedo = {"vigente": "vigente (llega al borde derecho)", "reemplazado": "reemplazado por un punto nuevo",
+                 "cierre": "una vela cerró más allá"}[motivo]
+        p.linea(q["idx"], fin, q["precio"], color="#ba68c8", ancho=1.2 if fuerte else 1, dash=None if fuerte else [4, 3],
+                tip=p.tip(f"{NOMBRE_PUNTO[q['tipo']]} · {q['precio']:.1f} · {quedo}"))
+        p.texto(fin, q["precio"], NOMBRE_PUNTO[q["tipo"]], "#ce93d8", "tl", 10, choque=12, orden=k)
+    return len(ultimos)
 
 
 def _capa_evento(tipo, color, rotulo):
@@ -1183,6 +1212,22 @@ function dibujarFlecha(ctx, W, H, it, color, arriba){
   if (!FLECHAS.programado){ FLECHAS.programado = true; Promise.resolve().then(reiniciarFlechas); }
 }
 
+// Rótulos con `choque` (px): si dos caen a menos de esa distancia vertical y se pisan en horizontal,
+// se muestra solo el más reciente (mayor `orden`).
+function descartarChoques(ctx, items, W){
+  var malos = new Set(), vistos = [];
+  items.filter(function(it){ return it.k === "t" && it.choque; })
+       .sort(function(a, b){ return b.orden - a.orden; })
+       .forEach(function(it){
+    var x = it.i === null ? W : xi(it.i), y = yp(it.y);
+    if (x === null || y === null) return;
+    ctx.font = it.tam + "px system-ui, sans-serif";
+    var ancho = ctx.measureText(it.txt).width;
+    var choca = vistos.some(function(o){ return Math.abs(o.y - y) < it.choque && Math.abs(o.x - x) < Math.max(ancho, o.ancho); });
+    if (choca) malos.add(it); else vistos.push({x: x, y: y, ancho: ancho});
+  });
+  return malos;
+}
 function CapaPrim(capa, visible){
   var self = this; this.capa = capa; this.visible = visible; this.req = null;
   function vista(orden, pasada){
@@ -1200,6 +1245,7 @@ CapaPrim.prototype.detached = function(){ this.req = null; };
 CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
   var sp = tiempo.options().barSpacing;
   ctx.save();
+  var descartados = pasada === 1 ? descartarChoques(ctx, this.capa.items, W) : new Set();
   this.capa.items.forEach(function(it){
     var k = it.k;
     if (k === "r"){
@@ -1229,7 +1275,7 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
       }
       ctx.stroke();
     } else if (k === "t" && pasada === 1){
-      if (it.min_sp > sp) return;
+      if (it.min_sp > sp || descartados.has(it)) return;
       var tx = it.i === null ? W : xi(it.i), ty = yp(it.y);
       if (ty !== null) ty += it.dy || 0;
       if (tx === null || ty === null || tx < -300 || tx > W + 300 || ty < -10 || ty > H + 10) return;

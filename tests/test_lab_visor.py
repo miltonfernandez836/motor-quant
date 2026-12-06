@@ -501,3 +501,62 @@ def test_hasta_en_las_tres_temporalidades_solo_usa_velas_cerradas(m15):
         for tf in ("H1", "H4"):
             assert (dfs[tf].index + visor.DURACION[tf] <= hasta).all(), tf
     assert previos[0] == previos[1]                         # M15, H1 y H4: nada del futuro cambia el dibujo
+
+
+# ---------------------------------------------------------------------------
+# #5 Strong / Weak: cada punto termina donde lo reemplazan o lo cierran más allá
+# ---------------------------------------------------------------------------
+def _pt(tipo, idx, precio, conocido):
+    return {"tipo": tipo, "idx": idx, "precio": precio, "conocido_en": conocido}
+
+
+def test_punto_reemplazado_por_otro_del_mismo_tipo_termina_en_la_vela_del_reemplazo():
+    puntos = [_pt("strong_low", 0, 10.0, 5), _pt("weak_high", 3, 20.0, 5), _pt("strong_low", 8, 12.0, 12)]
+    cierres = [15.0] * 20                                  # nada cierra más allá de ningún low
+    fines = visor.fines_puntos(puntos, cierres)
+    assert fines[0] == (12, "reemplazado")                 # lo reemplaza el strong_low nuevo (registrado en 12)
+    assert fines[2] == (None, "vigente")                   # el último strong low no tiene fin
+
+
+def test_punto_cerrado_mas_alla_termina_en_su_vela_de_cierre():
+    puntos = [_pt("strong_low", 0, 10.0, 5), _pt("strong_high", 2, 30.0, 6)]
+    cierres = [15.0] * 20
+    cierres[9], cierres[14] = 9.5, 31.0                    # cierra bajo el low en 9 y sobre el high en 14
+    fines = visor.fines_puntos(puntos, cierres)
+    assert fines[0] == (9, "cierre") and fines[1] == (14, "cierre")
+
+
+def test_gana_el_primer_fin_y_un_weak_termina_en_la_vela_que_lo_rompe():
+    puntos = [_pt("strong_low", 0, 10.0, 5), _pt("strong_low", 7, 11.0, 8), _pt("weak_high", 3, 20.0, 12)]
+    cierres = [15.0] * 20
+    cierres[6] = 9.0                                       # antes del reemplazo (8): el cierre manda
+    cierres[12] = 21.0                                     # la vela del BOS cierra sobre el weak high que rompe
+    fines = visor.fines_puntos(puntos, cierres)
+    assert fines[0] == (6, "cierre") and fines[2] == (12, "cierre")
+    assert fines[1] == (None, "vigente")
+
+
+def test_la_capa_5_corta_cada_linea_en_su_fin_y_solo_la_vigente_llega_al_borde(mundo, completo):
+    dfs, res, elementos, _ = mundo
+    for tf in ("M15", "H1", "H4"):
+        todas = visor.datos_visor(dfs, res, elementos, "t", max_capa=0)["tfs"][tf]
+        capa = next(c for c in todas["capas"] if c["num"] == "5")
+        puntos = res[tf]["puntos"]
+        fines = visor.fines_puntos(puntos, dfs[tf]["close"].to_numpy(float))
+        assert capa["cuantos"] == len(puntos) and not capa["pendiente"] and not capa["solo_m15"]
+        lineas = [it for it in capa["items"] if it["k"] == "l"]
+        assert [it["i1"] for it in lineas] == [f for f, _ in fines]
+        assert [it["i0"] for it in lineas] == [q["idx"] for q in puntos]
+        vigentes = [it for it in lineas if it["i1"] is None]
+        assert len(vigentes) <= 2 and all(it["i1"] is not None for it in lineas[:-2])
+        rotulos = [it for it in capa["items"] if it["k"] == "t"]
+        assert [r["i"] for r in rotulos] == [f for f, _ in fines] and all(r["choque"] == 12 for r in rotulos)
+        assert [r["orden"] for r in rotulos] == list(range(len(puntos)))
+
+
+def test_la_capa_5_muestra_los_ultimos_n_puntos_segun_max_capa(mundo):
+    dfs, res, elementos, _ = mundo
+    pts = len(res["M15"]["puntos"])
+    cuenta = lambda k: next(c["cuantos"] for c in visor.datos_visor(dfs, res, elementos, "t", max_capa=k)
+                            ["tfs"]["M15"]["capas"] if c["num"] == "5")
+    assert cuenta(2) == 2 and cuenta(4) == 4 and cuenta(0) == pts > 6
