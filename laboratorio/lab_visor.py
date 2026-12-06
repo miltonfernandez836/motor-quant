@@ -1133,6 +1133,22 @@ def capa_emas_lw(v, p):
     return marcas + sum(1 for e in v.f3["emas"] if e["clase"] == "serie")
 
 
+def capa_wick_poi_lw(v, p):
+    """#35b: mecha de un pivote mayor como zona (punta de la mecha → borde del cuerpo), con los estados de un OB.
+    Solo las vivas (fresca/tocada), del pivote al borde derecho; borde fino y etiqueta «WICK»."""
+    if "wick_poi" not in v.f3:
+        return None
+    vivas = [e for e in v.f3["wick_poi"] if e["estado"] in ("fresca", "tocada")]
+    for e in vivas:
+        rgb = RGB["COMPRA" if e["dir"] == 1 else "VENTA"]
+        p.rect(e["idx"], None, e["bajo"], e["alto"],
+               relleno=f"rgba({rgb},{0.30 if e['estado'] == 'fresca' else 0.12})", linea=f"rgba({rgb},0.9)", ancho=0.8,
+               tip=p.tip(f"Wick POI {'compra' if e['dir'] == 1 else 'venta'} · {e['estado']} · "
+                         f"{e['bajo']:.1f}–{e['alto']:.1f}"))
+        p.texto(e["idx"], e["alto"], "WICK", f"rgb({rgb})", "tr", 9, anclar=True)
+    return len(vivas)
+
+
 def _capa_futura_lw(clave, color):
     """Indicador aún sin implementar: se dibuja cuando calcular_capas devuelva su clave (series 'serie' o
     elementos con 'bajo', 'alto' y 'idx_ini' o 'idx'). Mientras tanto la capa sale en el panel como pendiente."""
@@ -1193,7 +1209,7 @@ REGISTRO_LW = (
     CapaLW("32", "SMT", "Contexto", False, "#ffeb3b", capa_smt_lw, "smt", solo_m15=True),
     CapaLW("35", "Trendline de liquidez", "Fase 3", False, GRIS, _capa_futura_lw("trendline_liquidez", GRIS),
            "trendline_liquidez"),
-    CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", _capa_futura_lw("wick_poi", "#a1887f"), "wick_poi"),
+    CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", capa_wick_poi_lw, "wick_poi"),
     CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", _capa_futura_lw("fvg_breaker", "#7986cb"), "fvg_breaker"),
     CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", _capa_futura_lw("modelos_trampa", "#f06292"),
            "modelos_trampa"),

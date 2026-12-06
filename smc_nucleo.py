@@ -927,7 +927,7 @@ def capa_smt(res, precio):
 # calcular_capas devuelve {clave: {tf: [elementos]}}. Todo elemento lleva 'conocido_en' (índice de vela de su
 # temporalidad en que se conoce) y, si evoluciona, 'eventos' = [(idx, nombre)]: nada en t usa velas > t.
 # =====================================================================
-FASE3_IMPLEMENTADAS = {"emas"}      # las demás claves se irán añadiendo, una por commit
+FASE3_IMPLEMENTADAS = {"emas", "wick_poi"}      # las demás claves se irán añadiendo, una por commit
 FASE3_CLAVES = ("emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez", "figuras")
 
 
@@ -972,6 +972,63 @@ def capa_emas(df, r, cfg, tf):
                     cerca = True
             else:
                 cerca = False
+    return out
+
+
+def _estados_zona(h, l, c, bajo, alto, signo, desde, edad_max):
+    """Máquina de estados de un OB aplicada a una zona [bajo, alto] que nace en `desde` (fresca):
+    toque = entrada tras >= 1 vela completa fuera; 2 toques o llegar al 50 % = mitigada; un cierre más allá del
+    borde lejano = invalidada; pasada la edad máxima = vencida. Devuelve (estado, eventos, n_toques, primer_toque)."""
+    medio = (bajo + alto) / 2
+    estado, eventos, toques, primero = "fresca", [(desde, "fresca")], 0, None
+    for t in range(desde + 1, len(c)):
+        if t - desde > edad_max:
+            estado = "vencida"; eventos.append((t, estado)); break
+        if signo == 1:
+            invalida, entra, previo_fuera, llega = c[t] < bajo, l[t] <= alto, l[t - 1] > alto, l[t] <= medio
+        else:
+            invalida, entra, previo_fuera, llega = c[t] > alto, h[t] >= bajo, h[t - 1] < bajo, h[t] >= medio
+        if invalida:
+            estado = "invalidada"; eventos.append((t, estado)); break
+        if not entra:
+            continue
+        if previo_fuera:
+            toques += 1
+            primero = t if primero is None else primero
+        if llega or toques >= 2:
+            estado = "mitigada"; eventos.append((t, estado)); break
+        if estado == "fresca":
+            estado = "tocada"; eventos.append((t, estado))
+    return estado, eventos, toques, primero
+
+
+def capa_wick_poi(df, r, cfg, tf):
+    """#35b Wick POI: vela de un pivote mayor (n=4) cuya mecha hacia el extremo mide >= WICK_MIN_ATR·ATR y >=
+    WICK_MIN_RANGO del rango. Zona = de la punta de la mecha al borde del cuerpo; nace al confirmarse el pivote y
+    sigue los estados de un OB. Pivote alto → zona de VENTA; bajo → COMPRA. Si esa mecha ya es la zona del Extremo
+    (`mecha_poi`), no se repite aquí. Elemento: {"dir", "idx", "bajo", "alto", "conocido_en", "estado", "eventos",
+    "idx_fin", "n_toques", "primer_toque"}."""
+    o, h, l, c = (df[k].to_numpy(float) for k in ("open", "high", "low", "close"))
+    atr = r["atr"]
+    ya = {(z["idx_ob"], z["signo"]) for z in r["zonas"] if z["mecha_poi"]}
+    out = []
+    for pv in r["pivotes"]:
+        i, alto_p = pv["idx"], pv["tipo"] == "alto"
+        borde = max(o[i], c[i]) if alto_p else min(o[i], c[i])
+        mecha = h[i] - borde if alto_p else borde - l[i]
+        rango = h[i] - l[i]
+        signo = -1 if alto_p else 1
+        if rango <= 0 or mecha < cfg["WICK_MIN_ATR"] * atr[i] or mecha < cfg["WICK_MIN_RANGO"] * rango:
+            continue
+        if (i, signo) in ya:
+            continue
+        bajo, alto = (float(borde), float(h[i])) if alto_p else (float(l[i]), float(borde))
+        estado, eventos, toques, primero = _estados_zona(h, l, c, bajo, alto, signo, pv["conocido_en"],
+                                                         cfg["EDAD_MAX"][tf])
+        fin = eventos[-1][0] if estado in ("mitigada", "invalidada", "vencida") else None
+        out.append({"dir": signo, "idx": i, "bajo": bajo, "alto": alto, "conocido_en": pv["conocido_en"],
+                    "estado": estado, "eventos": eventos, "idx_fin": fin, "n_toques": toques,
+                    "primer_toque": primero})
     return out
 
 

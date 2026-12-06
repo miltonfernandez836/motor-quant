@@ -317,7 +317,7 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
 
 POR_DEFECTO_LW = {"12", "13", "21"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
-FASE3_HECHAS = {"35f"}        # las que ya calcula el núcleo; el resto sale «pendiente»
+FASE3_HECHAS = {"35f", "35b"}        # las que ya calcula el núcleo; el resto sale «pendiente»
 NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b",
               "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
@@ -787,3 +787,13 @@ def test_35f_emas_dibuja_series_toques_y_cruces_en_las_tres_temporalidades(mundo
         assert marcas
         assert {it["color"] for it in marcas if it["forma"] == "circulo"} <= {"#ffee58", "#42a5f5", "#ef5350"}
         assert capa["cuantos"] == len(marcas) + 3
+
+
+def test_35b_wick_poi_dibuja_las_vivas_como_un_ob_en_las_tres_temporalidades(completo):
+    for tf in ("M15", "H1", "H4"):
+        capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["35b"]
+        assert not capa["pendiente"] and not capa["solo_m15"] and not capa["por_defecto"]
+        cajas = [it for it in capa["items"] if it["k"] == "r"]
+        assert len(cajas) == capa["cuantos"] and all(it["i1"] is None for it in cajas)
+        assert all(it["tip"].startswith("#35b · Wick POI") for it in cajas)
+        assert {it["txt"] for it in capa["items"] if it["k"] == "t"} <= {"WICK"}

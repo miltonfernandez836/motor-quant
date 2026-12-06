@@ -230,6 +230,7 @@ Marca de aviso sobre una zona M15 que queda **completamente dentro** de una zona
 
 #### 35b. Wick POI
 Vela de un pivote mayor (n=4) con la mecha hacia el extremo ≥ 0.5 ATR y ≥ 50 % del rango de la vela. Zona = de la punta de la mecha al borde del cuerpo. Mismos estados que un OB. Si la mecha ya es la zona del Extremo, se muestra una sola vez. **[calibrar]**. Rectángulo de borde fino, etiqueta `WICK`.
+**Implementación:** `smc_nucleo.capa_wick_poi`, en M15, H1 y H4. Pivote alto → zona de VENTA, bajo → COMPRA; nace al confirmarse el pivote (`conocido_en`) y aplica la misma máquina de estados que un OB (`_estados_zona`: toque tras ≥ 1 vela fuera, 2 toques o el 50 % = mitigada, cierre más allá del borde lejano = invalidada, edad máxima = vencida). Elemento `{dir, idx, bajo, alto, conocido_en, estado, eventos, idx_fin, n_toques, primer_toque}`. Umbrales: `WICK_MIN_ATR`, `WICK_MIN_RANGO`. El visor dibuja solo las vivas.
 
 #### 35c. FVG breaker (FVG invertido)
 Un FVG vivo (≥ 0.3 ATR) pasa a "invertido" cuando una vela cierra con el cuerpo más allá de su borde lejano. Conserva el rango y toma la dirección contraria. Vive mientras el precio no lo vuelva a cerrar al otro lado. Se marca en el primer retorno al rango. Rectángulo punteado, etiqueta `FVG inv.`

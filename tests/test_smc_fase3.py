@@ -91,3 +91,64 @@ def test_emas_cruce_lleno_y_por_cruzarse_hueco():
 
 def test_emas_anti_futuro():
     _anti_futuro("emas")
+
+
+# ---------------------------------------------------------------------------
+# #35b Wick POI
+# ---------------------------------------------------------------------------
+# Pivote alto en idx 3 con una mecha larga: cuerpo 100–101, high 106 → zona de VENTA 101–106 (n_pivote=1).
+POI_BASE = [(100, 101, 99, 100), (100, 101, 99, 100.5), (100.5, 101.5, 100, 101), (101, 106, 100.5, 100.8),
+            (100.8, 101.2, 99.5, 100), (100, 100.5, 98.5, 99), (99, 99.5, 97.5, 98.5)]
+
+
+def test_wick_poi_zona_de_la_punta_de_la_mecha_al_borde_del_cuerpo():
+    els = calcular(velas(POI_BASE), "wick_poi")
+    venta = [e for e in els if e["idx"] == 3]
+    assert len(venta) == 1
+    e = venta[0]
+    assert (e["dir"], e["bajo"], e["alto"]) == (-1, 101.0, 106.0)
+    assert e["conocido_en"] == 4 and e["estado"] == "fresca" and e["idx_fin"] is None
+    assert e["eventos"] == [(4, "fresca")]
+
+
+def test_wick_poi_exige_mecha_de_atr_y_de_rango_y_su_espejo_es_compra():
+    corta = [list(v) for v in POI_BASE]
+    corta[3] = [101, 101.5, 100.5, 100.8]                      # mecha de 0.5 puntos: < 0.5 ATR
+    assert [e for e in calcular(velas([tuple(v) for v in corta]), "wick_poi") if e["idx"] == 3] == []
+    espejada = smc_espejo(POI_BASE)
+    compra = [e for e in calcular(espejada, "wick_poi") if e["idx"] == 3]
+    assert len(compra) == 1 and compra[0]["dir"] == 1
+    assert (compra[0]["bajo"], compra[0]["alto"]) == (100 - 106, 100 - 101)
+
+
+def smc_espejo(lista, k=100.0):
+    return pd.DataFrame({"open": [k - v[0] for v in lista], "high": [k - v[2] for v in lista],
+                         "low": [k - v[1] for v in lista], "close": [k - v[3] for v in lista]},
+                        index=velas(lista).index)
+
+
+def test_wick_poi_estados_como_un_ob_toque_mitigada_e_invalidada():
+    # sube hasta la zona 101–106 tras estar fuera (previo_fuera): toca sin llegar al 50 % (103.5) → tocada
+    toca = POI_BASE + [(98.5, 101.5, 98, 100.5), (100.5, 100.8, 99, 100)]
+    e = [x for x in calcular(velas(toca), "wick_poi") if x["idx"] == 3][0]
+    assert e["estado"] == "tocada" and e["primer_toque"] == 7 and e["idx_fin"] is None
+    # llega al 50 % → mitigada en esa vela
+    mit = POI_BASE + [(98.5, 104, 98, 103.5)]
+    e = [x for x in calcular(velas(mit), "wick_poi") if x["idx"] == 3][0]
+    assert e["estado"] == "mitigada" and e["idx_fin"] == 7
+    # un cierre más allá del borde lejano (107 > 106) → invalidada
+    inv = POI_BASE + [(98.5, 108, 98, 107)]
+    e = [x for x in calcular(velas(inv), "wick_poi") if x["idx"] == 3][0]
+    assert e["estado"] == "invalidada" and e["idx_fin"] == 7
+
+
+def test_wick_poi_no_repite_la_mecha_que_ya_es_el_extremo():
+    df = velas(POI_BASE)
+    r = smc.detectar(df, "M15", {"N_PIVOTE": 1, "N_IRL": 1, "ATR_VENTANA": 3})
+    r["zonas"].append({"mecha_poi": True, "idx_ob": 3, "signo": -1})       # el Extremo ya es esa mecha
+    els = smc.capa_wick_poi(df, r, {**smc.CONFIG}, "M15")
+    assert [e for e in els if e["idx"] == 3] == []
+
+
+def test_wick_poi_anti_futuro():
+    _anti_futuro("wick_poi")
