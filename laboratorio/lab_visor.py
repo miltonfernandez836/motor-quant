@@ -28,6 +28,7 @@ import sys
 import time
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
@@ -198,6 +199,11 @@ class Vista:
         self.span = self.y1 - self.y0
         self.precio = float(self.df["close"].iloc[-1])
         self.vivas, self.mitigadas = numerar(res, self.precio, tf)
+        # zonas terminadas (mitigadas, invalidadas, vencidas): la numeración sigue a las mitigadas
+        otras = sorted([z for z in res[tf]["zonas"] if z["estado"] in ("invalidada", "vencida")],
+                       key=lambda z: (z["dir"] != "COMPRA", smc._distancia(z, self.precio)))
+        self.terminadas = self.mitigadas + list(enumerate(otras, len(self.vivas) + len(self.mitigadas) + 1))
+        self.rsi = smc.rsi_media(self.df["close"].to_numpy(float), smc.CONFIG["RSI_VENTANA"])
         self._flechas = {True: 0, False: 0}
 
     def xi(self, i):
@@ -614,7 +620,7 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
 # significa «hasta el borde derecho». La numeración # es la fila de la hoja «Comparativa de indicadores SMC».
 # =====================================================================
 # Ancho mínimo de vela (px) para dibujar cada elemento; por debajo se oculta y el panel avisa «(acerca el zoom)»
-MIN_SP = {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5}
+MIN_SP = {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5, "fvg_texto": 6}
 ESCALA_TF = {"M15": 1.0, "H1": 1.2, "H4": 1.5}                    # tamaño de marcadores y textos por temporalidad
 TFS_VISOR = ("M15", "H1", "H4")
 POR_DEFECTO_HTF = {"2", "4", "5", "8", "9", "12", "13"}           # capas encendidas en H1 y H4
@@ -629,6 +635,7 @@ class Primitivas:
         self.num = num
         self.escala = escala          # tamaño de marcadores y textos según la temporalidad
         self.items = []
+        self.panel = None             # solo #21: {"serie": RSI, "items": primitivas del panel inferior}
 
     def tip(self, texto):
         return f"#{self.num} · {texto}"
@@ -691,18 +698,37 @@ def _capa_ob(tipo):
     return dibujar
 
 
-def _capa_marca_zona(campo, texto, forma, color, dx=0, rotulo=None):
-    """Marcador aparte sobre la vela del OB de cada zona viva que tiene la marca (campo = None: todas)."""
-    def dibujar(v, p):
-        zonas = [(n, z) for n, z in v.vivas if campo is None or z[campo]]
-        for n, z in zonas:
-            arriba = z["dir"] == "VENTA"
-            etiqueta_marca = rotulo(z) if rotulo else texto
-            p.marcador(z["idx_ob"], z["alto"] if arriba else z["bajo"], forma, color, 6, etiqueta_marca,
-                       "t" if arriba else "b", p.tip(f"{etiqueta_marca} en la zona {n} ({z['tipo']})"),
-                       dy=-7 if arriba else 7, dx=dx)
-        return len(zonas)
-    return dibujar
+def _extremo_div(v, z):
+    """(precio en el extremo previo, precio en el extremo actual) de una divergencia del núcleo (`div_ref`)."""
+    ref = z["div_ref"]
+    serie = v.df["low" if z["signo"] == 1 else "high"].to_numpy(float)
+    return float(serie[ref["idx_previo"]]), float(serie[ref["idx"]])
+
+
+def capa_rsi_divergencia(v, p):
+    """#21: RSI de 14 sobre el cierre de la temporalidad en un panel inferior (lo despliega el JS al encender la
+    capa) y, por cada zona con `div_rsi` del núcleo, una línea entre los dos extremos que se compararon (`div_ref`)
+    en el precio y en el RSI. El núcleo solo calcula la divergencia por zona, no sobre todos los pivotes."""
+    q = Primitivas(p.num, p.escala)
+    for lo, hi, color in ((70, 100, "rgba(239,83,80,0.10)"), (0, 30, "rgba(38,166,154,0.10)")):
+        q.rect(0, None, lo, hi, relleno=color)
+    zonas = [z for z in v.m15["zonas"] if z["div_rsi"]]
+    for z in zonas:
+        ref = z["div_ref"]
+        i0, i1 = ref["idx_previo"], ref["idx"]
+        color = "#26a69a" if z["signo"] == 1 else "#ef5350"
+        y0, y1 = _extremo_div(v, z)
+        sentido = "alcista (compra)" if z["signo"] == 1 else "bajista (venta)"
+        texto = (f"divergencia {sentido} · zona {z['id']} ({z['tipo']}): el precio marcó "
+                 f"{'un mínimo más bajo' if z['signo'] == 1 else 'un máximo más alto'} ({y0:.1f} → {y1:.1f}) "
+                 f"y el RSI no ({v.rsi[i0]:.0f} → {v.rsi[i1]:.0f})")
+        p.linea(i0, i1, y0, y1, color=color, ancho=1.6, tip=p.tip(texto))
+        p.texto(i1, y1, "DIV", color, "t" if z["signo"] == -1 else "b", 10, min_sp=MIN_SP["textos"])
+        q.linea(i0, i1, float(v.rsi[i0]), float(v.rsi[i1]), color=color, ancho=1.6)
+        q.texto(i1, float(v.rsi[i1]), "DIV", color, "t" if z["signo"] == -1 else "b", 10, min_sp=MIN_SP["textos"])
+    p.panel = {"serie": [[int(t.timestamp()), None if np.isnan(x) else round(float(x), 2)]
+                         for t, x in zip(v.df.index, v.rsi)], "items": q.items}
+    return len(zonas)
 
 
 def capa_pivotes(n_ventana):
@@ -842,16 +868,35 @@ def capa_tr_trabajo_lw(v, p):
     return len(cerrados) + (tr is not None) + len(sin_establecer) + (formacion is not None)
 
 
+OPACIDAD_FVG = {"fresca": 0.22, "parcial": 0.13, "rellena": 0.06}
+
+
+def fin_fvg(e, h, l):
+    """Vela donde el precio rellenó todo el hueco (None si aún no): bajo el borde inferior de un FVG alcista o sobre
+    el superior de uno bajista, a partir de la vela siguiente a la que lo cierra."""
+    j0 = e["idx"] + 1
+    if j0 >= len(h):
+        return None
+    cond = (l[j0:] <= e["bajo"]) if e["dir"] == 1 else (h[j0:] >= e["alto"])
+    return int(j0 + np.argmax(cond)) if cond.any() else None
+
+
 def capa_fvg_lw(v, p):
+    """#14: todos los FVG (sin tope), de la vela t-2 al relleno; la opacidad depende del estado."""
     if "fvg" not in v.elementos:
         return None
-    elegidos = v.seleccionar(v.elementos["fvg"])
-    for e in elegidos:
+    h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
+    huecos = v.elementos["fvg"]
+    for e in huecos:
         rgb = "79,195,247" if e["dir"] == 1 else "255,171,145"
-        p.rect(e["idx_ini"], None, e["bajo"], e["alto"], relleno=f"rgba({rgb},0.16)", linea=f"rgb({rgb})", ancho=0.8,
-               tip=p.tip(f"FVG {e['estado']} · relleno {e['pct_relleno'] * 100:.0f}%"))
-        p.texto(None, e["alto"], f"FVG {'↑' if e['dir'] == 1 else '↓'} {e['estado']}", f"rgb({rgb})", "tl", 9)
-    return len(elegidos)
+        fin = fin_fvg(e, h, l)
+        p.rect(e["idx_ini"], fin, e["bajo"], e["alto"], relleno=f"rgba({rgb},{OPACIDAD_FVG[e['estado']]})",
+               linea=f"rgba({rgb},0.55)", ancho=0.6,
+               tip=p.tip(f"FVG {'alcista' if e['dir'] == 1 else 'bajista'} {e['estado']} · relleno "
+                         f"{e['pct_relleno'] * 100:.0f}% · {e['bajo']:.1f}–{e['alto']:.1f}"))
+        p.texto(fin, e["alto"], f"FVG {'↑' if e['dir'] == 1 else '↓'} {e['estado']}", f"rgb({rgb})", "tl", 9,
+                min_sp=MIN_SP["fvg_texto"])
+    return len(huecos)
 
 
 def _capa_regla(clave):
@@ -874,13 +919,15 @@ def _capa_regla(clave):
     return dibujar
 
 
-def capa_mitigadas_lw(v, p):
-    for n, z in v.mitigadas:
-        fin = next(i for i, e in z["historial"] if e == "mitigada")
+def capa_terminadas_lw(v, p):
+    """#23: cada zona que ya no está viva (mitigada, invalidada o vencida) del nacimiento a la vela en que terminó,
+    solo con borde punteado. Todas, a lo largo de toda la ventana."""
+    for n, z in v.terminadas:
+        fin = next(i for i, e in z["historial"] if e == z["estado"])
         rgb = RGB[z["dir"]]
         p.rect(z["idx_ob"], fin, z["bajo"], z["alto"], linea=f"rgba({rgb},0.8)", ancho=0.8, dash=[2, 3],
                tip=p.tip(f"{etiqueta(n, z)}<br>{detalle(z)}"))
-    return len(v.mitigadas)
+    return len(v.terminadas)
 
 
 def _capa_zonas_tf_lw(tf):
@@ -1005,17 +1052,13 @@ REGISTRO_LW = (
     CapaLW("9", "TR de trabajo + 50%", "Base", True, "#ffd54f", capa_tr_trabajo_lw),
     CapaLW("12", "OB Extremo", "Zonas", True, "#26a69a", _capa_ob("Extremo")),
     CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
-    CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg", solo_m15=True),
+    CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg"),
     CapaLW("16", "R1 barrió liquidez", "Reglas", True, "#eeeeee", _capa_regla("R1")),
     CapaLW("17", "R2 rompió con cuerpo", "Reglas", True, "#eeeeee", _capa_regla("R2")),
     CapaLW("18", "R3 retroceso interno", "Reglas", True, "#eeeeee", _capa_regla("R3")),
     CapaLW("19", "R4 sin mitigar", "Reglas", True, "#eeeeee", _capa_regla("R4")),
-    CapaLW("20", "Puntaje X/4", "Zonas", False, "#ffffff",
-           _capa_marca_zona(None, "X/4", "cuadrado", "#ffffff", dx=-16, rotulo=lambda z: f"{z['puntaje']}/4")),
-    CapaLW("21", "Divergencia RSI", "Zonas", False, "#ce93d8", _capa_marca_zona("div_rsi", "DIV", "diamante", "#ce93d8", dx=0)),
-    CapaLW("21b", "RSI sobrecompra/sobreventa", "Zonas", False, "#ffb74d",
-           _capa_marca_zona("rsi_extremo", "RSI", "circulo", "#ffb74d", dx=16)),
-    CapaLW("23", "Estado: zonas mitigadas", "Vida", False, "#80cbc4", capa_mitigadas_lw),
+    CapaLW("21", "RSI + divergencia", "Zonas", False, "#ce93d8", capa_rsi_divergencia),
+    CapaLW("23", "Estado: zonas terminadas", "Vida", False, "#80cbc4", capa_terminadas_lw),
     CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1"), solo_vista_m15=True),
     CapaLW("27b", "Zonas H4", "Contexto", False, "#ab47bc", _capa_zonas_tf_lw("H4"), solo_vista_m15=True),
     CapaLW("28", "EQH / EQL", "Liquidez", False, GRIS, capa_eqhl_lw, "eqhl", solo_m15=True),
@@ -1047,6 +1090,8 @@ def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa, tope_estructura=No
     Una capa sin implementar sale con `pendiente`; una que el núcleo solo calcula en M15, con `solo_m15` en H1/H4
     (ambas sin primitivas); las zonas H1/H4 (#27, #27b) no salen en H1/H4."""
     df = dfs[tf]
+    if tf != "M15":     # FVG por temporalidad: la misma función del núcleo sobre las velas y el ATR de esa temporalidad
+        elementos = {"fvg": smc.capa_fvg(df, res[tf]["atr"], smc.CONFIG["FVG_MIN_ATR"])}
     v = Vista(dfs, res, elementos, len(df), max_capa, 0, tf, tope_estructura)
     capas = []
     for capa in sorted(REGISTRO_LW, key=lambda c: _orden_num(c.num)):
@@ -1059,7 +1104,7 @@ def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa, tope_estructura=No
         capas.append({"num": capa.num, "nombre": capa.nombre, "grupo": capa.grupo, "color": capa.color,
                       "por_defecto": bool(defecto) and cuantos is not None,
                       "pendiente": cuantos is None and not bloqueada, "solo_m15": bloqueada,
-                      "cuantos": int(cuantos or 0), "items": p.items})
+                      "cuantos": int(cuantos or 0), "items": p.items, **({"panel": p.panel} if p.panel else {})})
     return {
         "titulo": texto_titulo,
         "atr": round(float(res[tf]["atr"][-1]), 1),
@@ -1229,8 +1274,10 @@ function descartarChoques(ctx, items, W){
   });
   return malos;
 }
-function CapaPrim(capa, visible){
+function CapaPrim(capa, visible, items, serieDe){
+  // items / serieDe: por defecto los de la capa en el panel de precio; el panel de RSI trae los suyos
   var self = this; this.capa = capa; this.visible = visible; this.req = null;
+  this.items = items || capa.items; this.serieDe = serieDe || function(){ return serie; };
   function vista(orden, pasada){
     return {zOrder: function(){ return orden; }, renderer: function(){
       return {draw: function(target){ target.useMediaCoordinateSpace(function(s){
@@ -1245,9 +1292,10 @@ CapaPrim.prototype.attached = function(p){ this.req = p.requestUpdate; };
 CapaPrim.prototype.detached = function(){ this.req = null; };
 CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
   var sp = tiempo.options().barSpacing;
+  var ser = this.serieDe(), yp = function(p){ return ser.priceToCoordinate(p); };   // eje vertical de SU panel
   ctx.save();
-  var descartados = pasada === 1 ? descartarChoques(ctx, this.capa.items, W) : new Set();
-  this.capa.items.forEach(function(it){
+  var descartados = pasada === 1 ? descartarChoques(ctx, this.items, W) : new Set();
+  this.items.forEach(function(it){
     var k = it.k;
     if (k === "r"){
       var x0 = xi(it.i0), x1 = it.i1 === null ? W : xi(it.i1), ya = yp(it.y1), yb = yp(it.y0);
@@ -1295,9 +1343,34 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
 };
 var prims = {};
 function alCambiarCapa(num, visible){
+  if (num === "21") mostrarRSI(visible);
   var p = prims[num]; if (!p) return;
   p.visible = visible; if (p.req) p.req();
   actualizarNotasZoom();
+}
+
+// ---- Panel inferior de RSI (capa #21): segundo panel de Lightweight Charts (paneIndex 1), mismo eje de tiempo ----
+var rsiSerie = null, rsiPrim = null;
+function mostrarRSI(visible){
+  var capa = porNum["21"];
+  if (visible && !rsiSerie && capa && capa.panel){
+    rsiSerie = chart.addSeries(LightweightCharts.LineSeries, {
+      color: "#b39ddb", lineWidth: 1, priceLineVisible: false, lastValueVisible: true,
+      priceFormat: {type: "price", precision: 1, minMove: 0.1},
+      autoscaleInfoProvider: function(){ return {priceRange: {minValue: 0, maxValue: 100}}; }
+    }, 1);
+    rsiSerie.setData(capa.panel.serie.map(function(r){ return r[1] === null ? {time: r[0]} : {time: r[0], value: r[1]}; }));
+    [30, 70].forEach(function(nivel){
+      rsiSerie.createPriceLine({price: nivel, color: "#78909c", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: ""});
+    });
+    rsiPrim = new CapaPrim(capa, true, capa.panel.items, function(){ return rsiSerie; });
+    rsiSerie.attachPrimitive(rsiPrim);
+    var paneles = chart.panes();
+    if (paneles.length > 1) paneles[1].setHeight(Math.round(cont.clientHeight * 0.25));
+  } else if (!visible && rsiSerie){
+    chart.removeSeries(rsiSerie); rsiSerie = null; rsiPrim = null;
+    if (chart.panes().length > 1) chart.removePane(1);
+  }
 }
 
 // ---- Tooltip: pos. %, prof. % y el # de cada elemento viven aquí ----
@@ -1335,7 +1408,8 @@ function buscar(mx, my){
 }
 cont.addEventListener("mousemove", function(e){
   if (e.buttons) { tip.style.display = "none"; return; }
-  var r = cont.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, h = buscar(mx, my);
+  var r = cont.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  var h = my <= chart.panes()[0].getHeight() ? buscar(mx, my) : null;      // solo sobre el panel de precio
   if (!h){ tip.style.display = "none"; return; }
   tip.innerHTML = h.tip; tip.style.display = "block";
   var tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -1451,6 +1525,7 @@ function cambiarTf(tf){
     var r = tiempo.getVisibleLogicalRange();
     VISTAS[TF] = {rango: r, auto: !!precio.options().autoScale, precio: precio.getVisibleRange()};
     Object.keys(PRIMS[TF]).forEach(function(n){ serie.detachPrimitive(PRIMS[TF][n]); });
+    mostrarRSI(false);
   }
   TF = tf; T = TFS[tf]; VELAS = T.velas; N = VELAS.length; estadoCapas = ESTADOS[tf]; porNum = {};
   T.capas.forEach(function(c){ porNum[c.num] = c; });
@@ -1461,6 +1536,7 @@ function cambiarTf(tf){
   }
   prims = PRIMS[tf];
   Object.keys(prims).forEach(function(n){ serie.attachPrimitive(prims[n]); });
+  if (estadoCapas["21"]) mostrarRSI(true);
   document.getElementById("tit").textContent = T.titulo;
   document.getElementById("atr").textContent = "ATR14: " + T.atr + " pts";
   document.querySelectorAll("button[data-tf]").forEach(function(b){ b.classList.toggle("act", b.dataset.tf === tf); });

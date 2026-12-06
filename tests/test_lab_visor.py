@@ -317,8 +317,8 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
 
 POR_DEFECTO_LW = {"8", "9", "12", "13", "16", "17", "18", "19"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
-NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "16", "17", "18", "19", "20",
-              "21", "21b", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
+NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "16", "17", "18", "19",
+              "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
 
 @pytest.fixture(scope="module")
@@ -367,8 +367,8 @@ def test_el_json_trae_primitivas_por_capa_y_cada_tooltip_lleva_su_numero(datos):
                 assert it["tip"].startswith(f"#{c['num']} · "), (c["num"], it["tip"])
     assert {"9b", "10"}.isdisjoint(c["num"] for c in datos["capas"])               # fundidas en #9
     vivas = _capa_lw(datos, "12")["cuantos"] + _capa_lw(datos, "13")["cuantos"]
-    assert _capa_lw(datos, "20")["cuantos"] == vivas and not _capa_lw(datos, "20")["por_defecto"]
-    assert all(not _capa_lw(datos, n)["por_defecto"] for n in ("20", "21", "21b"))
+    assert not _capa_lw(datos, "21")["por_defecto"]
+    assert {"20", "21b"}.isdisjoint(c["num"] for c in datos["capas"])
 
 
 def test_zona_con_relleno_por_estado_etiqueta_tooltip_con_pos_y_flecha(mundo, datos):
@@ -409,15 +409,41 @@ def test_las_pastillas_de_cada_regla_estan_en_su_vela_exacta(mundo, datos):
     assert any(it["k"] == "l" for it in _capa_lw(datos, "16")["items"])      # línea del pivote barrido
 
 
-def test_las_capas_20_21_y_21b_dibujan_marcadores_aparte_y_no_tocan_la_etiqueta(mundo, datos):
-    vivas = visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]
-    puntaje = _capa_lw(datos, "20")["items"]
-    assert len(puntaje) == len(vivas) and all(it["k"] == "m" and re.fullmatch(r"\d/4", it["txt"]) for it in puntaje)
-    assert sorted(it["txt"] for it in puntaje) == sorted(f"{z['puntaje']}/4" for _, z in vivas)
-    for num, campo, texto in (("21", "div_rsi", "DIV"), ("21b", "rsi_extremo", "RSI")):
-        marcas = _capa_lw(datos, num)["items"]
-        assert len(marcas) == sum(bool(z[campo]) for n, z in vivas) and all(it["txt"] == texto for it in marcas)
-    assert len({_capa_lw(datos, n)["items"][0]["dx"] for n in ("20", "21", "21b") if _capa_lw(datos, n)["items"]}) > 1
+def test_capa_21_trae_el_rsi_en_un_panel_y_la_divergencia_en_precio_y_rsi(mundo, datos):
+    capa = _capa_lw(datos, "21")
+    zonas = [z for z in mundo[1]["M15"]["zonas"] if z["div_rsi"]]
+    assert capa["cuantos"] == len(zonas) > 0
+    velas = datos["velas"]
+    assert len(capa["panel"]["serie"]) == len(velas)
+    assert all(a[0] == b[0] for a, b in zip(capa["panel"]["serie"], velas))
+    rsi = [r[1] for r in capa["panel"]["serie"] if r[1] is not None]
+    assert rsi and 0 <= min(rsi) and max(rsi) <= 100
+    for items, n in ((capa["items"], len(zonas)), (capa["panel"]["items"], len(zonas))):
+        assert sum(1 for it in items if it["k"] == "l") == n
+        assert sum(1 for it in items if it["k"] == "t" and it["txt"] == "DIV") == n
+    colores = {it["color"] for it in capa["items"] if it["k"] == "l"}
+    assert colores <= {"#26a69a", "#ef5350"}
+    for z in zonas:                      # la línea une los dos extremos que comparó el núcleo
+        assert any(it["k"] == "l" and (it["i0"], it["i1"]) == (z["div_ref"]["idx_previo"], z["div_ref"]["idx"])
+                   for it in capa["items"])
+    assert not _capa_lw(datos, "21")["por_defecto"]
+
+
+def test_fvg_sin_tope_en_las_tres_temporalidades_y_zonas_en_toda_la_ventana(completo):
+    for tf in ("M15", "H1", "H4"):
+        capas = {c["num"]: c for c in completo["tfs"][tf]["capas"]}
+        fvg = capas["14"]
+        assert not fvg["solo_m15"] and not fvg["pendiente"] and fvg["cuantos"] > 4, tf
+        cajas = [it for it in fvg["items"] if it["k"] == "r"]
+        assert len(cajas) == fvg["cuantos"]
+        n = len(completo["tfs"][tf]["velas"])
+        assert all(0 <= it["i0"] < n for it in cajas)
+        assert min(it["i0"] for it in cajas) < n // 4                   # llegan a la parte izquierda de la ventana
+        assert any(it["i1"] is not None for it in cajas)                # las rellenas terminan en su vela
+        for num in ("12", "13", "23"):
+            for it in capas[num]["items"]:
+                if it["k"] == "r":
+                    assert 0 <= it["i0"] < n
 
 
 def test_el_tr_en_formacion_y_el_tinte_premium_descuento_van_dentro_de_la_capa_9(mundo, datos):
@@ -440,7 +466,7 @@ def test_el_tr_en_formacion_y_el_tinte_premium_descuento_van_dentro_de_la_capa_9
 
 def test_mitigada_termina_en_su_vela_y_ya_no_hay_capas_9b_ni_10(mundo, datos):
     res = mundo[1]["M15"]
-    mit = [z for z in res["zonas"] if z["estado"] == "mitigada"]
+    mit = [z for z in res["zonas"] if z["estado"] in ("mitigada", "invalidada", "vencida")]   # #23: todas las terminadas
     cajas = _capa_lw(datos, "23")["items"]
     assert len(cajas) == len(mit) and all(it["dash"] and it["relleno"] is None and it["i1"] is not None for it in cajas)
     for num in ("2", "3", "4", "5", "6", "7"):
@@ -467,7 +493,7 @@ def test_sin_tp_ni_ifc_en_el_grafico(mundo):
 # ---------------------------------------------------------------------------
 # Temporalidades M15 / H1 / H4
 # ---------------------------------------------------------------------------
-SOLO_M15 = {"14", "28", "29", "30", "31", "32"}
+SOLO_M15 = {"28", "29", "30", "31", "32"}
 
 
 def test_el_selector_trae_las_tres_temporalidades_con_sus_velas_y_titulo(mundo, completo):
@@ -515,7 +541,7 @@ def test_cada_temporalidad_dibuja_con_su_propio_nucleo(mundo, completo):
 
 
 def test_umbrales_min_sp_y_tamano_por_temporalidad(completo):
-    assert visor.MIN_SP == {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5}
+    assert visor.MIN_SP == {"pivotes4": 0, "pivotes2": 1.2, "estructura": 1.2, "textos": 1.5, "fvg_texto": 6}
     def minimos(tf, num):
         return {it["min_sp"] for c in completo["tfs"][tf]["capas"] if c["num"] == num for it in c["items"]
                 if it["k"] in ("t", "m")}
