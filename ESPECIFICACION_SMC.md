@@ -238,6 +238,7 @@ Un FVG vivo (≥ 0.3 ATR) pasa a "invertido" cuando una vela cierra con el cuerp
 
 #### 35d. Modelos trampa
 Se empieza con un solo modelo: **ruptura falsa**. Una vela cierra con el cuerpo más allá de un pivote mayor (n=4) y, dentro de las 3 velas siguientes, otra cierra de vuelta dentro. Se marca en la vela del regreso, con una línea fina al nivel roto. Se diferencia del LG: en el LG solo rompe la mecha; aquí rompe el cierre. Otros modelos se añaden cuando el usuario los identifique.
+**Implementación:** `smc_nucleo.capa_ruptura_falsa` (clave `modelos_trampa`), en M15, H1 y H4. Se mira la primera vela que cierra más allá del pivote tras confirmarse (`conocido_en + 1`) y las `FALSA_VELAS` (3) siguientes. Elemento `{dir, tipo, nivel, idx_pivote, idx_ruptura, idx, conocido_en}` (`dir` −1 si se rompió un máximo, +1 si un mínimo; `idx` = vela del regreso).
 
 #### 35e. Figuras gráficas (en 2 pasos)
 - **Paso 1** (solo pivotes, sin líneas): *doble techo/suelo* = 2 pivotes mayores (n=4) a ≤ 0.2 ATR, con ≥ 10 velas entre ellos y un valle de ≥ 1 ATR. *Hombro-cabeza-hombro* = 3 pivotes donde el central supera a los hombros en ≥ 0.5 ATR y los hombros difieren ≤ 0.3 ATR. La figura queda "completa" cuando un cierre rompe la línea de cuello. **[calibrar]**.

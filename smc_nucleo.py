@@ -927,7 +927,7 @@ def capa_smt(res, precio):
 # calcular_capas devuelve {clave: {tf: [elementos]}}. Todo elemento lleva 'conocido_en' (índice de vela de su
 # temporalidad en que se conoce) y, si evoluciona, 'eventos' = [(idx, nombre)]: nada en t usa velas > t.
 # =====================================================================
-FASE3_IMPLEMENTADAS = {"emas", "wick_poi", "fvg_breaker"}      # las demás claves se irán añadiendo, una por commit
+FASE3_IMPLEMENTADAS = {"emas", "wick_poi", "fvg_breaker", "modelos_trampa"}      # las demás claves se irán añadiendo, una por commit
 FASE3_CLAVES = ("emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez", "figuras")
 
 
@@ -1068,6 +1068,29 @@ def capa_fvg_breaker(df, r, cfg, tf):
         out.append({"dir": nueva, "dir_orig": g["dir"], "idx_ini": g["idx_ini"], "idx_fvg": t0, "idx": ti,
                     "bajo": g["bajo"], "alto": g["alto"], "conocido_en": ti, "eventos": sorted(eventos),
                     "idx_ret": tr_, "idx_fin": tf_})
+    return out
+
+
+def capa_ruptura_falsa(df, r, cfg, tf):
+    """#35d Ruptura falsa: tras confirmarse un pivote mayor (n=4), la primera vela que CIERRA más allá de él y, dentro
+    de las FALSA_VELAS siguientes, otra que cierra de vuelta dentro. Se marca en la vela del regreso. (En el LG solo
+    rompe la mecha; aquí rompe el cierre.) Pivote alto roto → trampa alcista (dir −1: luego baja); bajo → dir +1.
+    Elemento: {"dir", "tipo", "nivel", "idx_pivote", "idx_ruptura", "idx": vela del regreso, "conocido_en": idx}."""
+    c = df["close"].to_numpy(float)
+    N = len(c)
+    out = []
+    for pv in r["pivotes"]:
+        alto = pv["tipo"] == "alto"
+        fuera = (c > pv["precio"]) if alto else (c < pv["precio"])
+        t = _primero(fuera, pv["conocido_en"] + 1)
+        if t is None:
+            continue
+        dentro = ~fuera
+        t2 = _primero(dentro[:min(N, t + 1 + cfg["FALSA_VELAS"])], t + 1)
+        if t2 is None:
+            continue
+        out.append({"dir": -1 if alto else 1, "tipo": pv["tipo"], "nivel": pv["precio"], "idx_pivote": pv["idx"],
+                    "idx_ruptura": t, "idx": t2, "conocido_en": t2})
     return out
 
 

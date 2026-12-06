@@ -1171,6 +1171,21 @@ def capa_fvg_invertido_lw(v, p):
     return len(vigentes)
 
 
+def capa_ruptura_falsa_lw(v, p):
+    """#35d: un cierre rompe un pivote mayor y otro cierra de vuelta dentro en ≤ 3 velas; marca en la vela del
+    regreso y una línea fina al nivel roto (del pivote al regreso)."""
+    if "modelos_trampa" not in v.f3:
+        return None
+    for e in v.f3["modelos_trampa"]:
+        arriba = e["tipo"] == "alto"
+        p.linea(e["idx_pivote"], e["idx"], e["nivel"], color="#f06292", ancho=0.8, dash=[2, 3],
+                tip=p.tip(f"Nivel roto por un cierre en la vela {e['idx_ruptura']}: {e['nivel']:.1f}"))
+        p.marcador(e["idx"], e["nivel"], "tri_abajo" if arriba else "tri_arriba", "#f06292", 6, "Ruptura falsa",
+                   "t" if arriba else "b", p.tip(f"Ruptura falsa · rompió en la vela {e['idx_ruptura']}, regresó en la "
+                                                 f"{e['idx']} · {e['nivel']:.1f}"), min_sp=MIN_SP["estructura"])
+    return len(v.f3["modelos_trampa"])
+
+
 def _capa_futura_lw(clave, color):
     """Indicador aún sin implementar: se dibuja cuando calcular_capas devuelva su clave (series 'serie' o
     elementos con 'bajo', 'alto' y 'idx_ini' o 'idx'). Mientras tanto la capa sale en el panel como pendiente."""
@@ -1233,8 +1248,7 @@ REGISTRO_LW = (
            "trendline_liquidez"),
     CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", capa_wick_poi_lw, "wick_poi"),
     CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", capa_fvg_invertido_lw, "fvg_breaker"),
-    CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", _capa_futura_lw("modelos_trampa", "#f06292"),
-           "modelos_trampa"),
+    CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", capa_ruptura_falsa_lw, "modelos_trampa"),
     CapaLW("35e", "Figuras", "Fase 3", False, "#dce775", _capa_futura_lw("figuras", "#dce775"), "figuras"),
     CapaLW("35f", "EMAs 7 / 50 / 200", "Fase 3", False, "#ffee58", capa_emas_lw, "emas"),
 )

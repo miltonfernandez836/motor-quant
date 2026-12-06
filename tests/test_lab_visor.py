@@ -317,7 +317,7 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
 
 POR_DEFECTO_LW = {"12", "13", "21"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
-FASE3_HECHAS = {"35f", "35b", "35c"}        # las que ya calcula el núcleo; el resto sale «pendiente»
+FASE3_HECHAS = {"35f", "35b", "35c", "35d"}        # las que ya calcula el núcleo; el resto sale «pendiente»
 NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b",
               "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
@@ -807,3 +807,14 @@ def test_35c_fvg_invertido_dibuja_los_vigentes_y_marca_el_primer_retorno(complet
         assert len(cajas) == capa["cuantos"] and all(it["i1"] is None and it["dash"] for it in cajas)
         assert all(it["tip"].startswith("#35c · FVG invertido") for it in cajas)
         assert {it["txt"] for it in capa["items"] if it["k"] == "t"} <= {"FVG inv."}
+
+
+def test_35d_ruptura_falsa_marca_en_la_vela_del_regreso_y_linea_al_nivel_roto(completo):
+    for tf in ("M15", "H1", "H4"):
+        capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["35d"]
+        assert not capa["pendiente"] and not capa["solo_m15"] and not capa["por_defecto"]
+        marcas = [it for it in capa["items"] if it["k"] == "m"]
+        lineas = [it for it in capa["items"] if it["k"] == "l"]
+        assert len(marcas) == len(lineas) == capa["cuantos"]
+        for m, ln in zip(marcas, lineas):
+            assert ln["i1"] == m["i"] and ln["y0"] == ln["y1"] == m["y"] and ln["i0"] < m["i"]

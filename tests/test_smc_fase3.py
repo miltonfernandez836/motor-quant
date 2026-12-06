@@ -199,3 +199,36 @@ def test_fvg_bajista_invertido_es_el_espejo():
 
 def test_fvg_invertido_anti_futuro():
     _anti_futuro("fvg_breaker")
+
+
+# ---------------------------------------------------------------------------
+# #35d Ruptura falsa
+# ---------------------------------------------------------------------------
+# Pivote alto en idx 2 (high 110), confirmado en idx 3 (n=1).
+FALSA_BASE = [(100, 104, 99, 103), (103, 107, 102, 106), (106, 110, 105, 108), (108, 109, 104, 105)]
+
+
+def test_ruptura_falsa_cierra_fuera_y_vuelve_dentro_en_3_velas():
+    df = velas(FALSA_BASE + [(105, 112, 105, 111), (111, 111.5, 106, 107)])          # cierra 111 > 110; vuelve a 107
+    e = [x for x in calcular(df, "modelos_trampa") if x["idx_pivote"] == 2]
+    assert len(e) == 1
+    assert (e[0]["idx_ruptura"], e[0]["idx"], e[0]["conocido_en"], e[0]["dir"], e[0]["nivel"]) == (4, 5, 5, -1, 110.0)
+    # vuelve en la 3.ª vela siguiente (todavía vale) y en la 4.ª ya no
+    tres = velas(FALSA_BASE + [(105, 112, 105, 111), (111, 113, 110.5, 112), (112, 114, 111, 113), (113, 113.5, 106, 107)])
+    assert [x["idx"] for x in calcular(tres, "modelos_trampa") if x["idx_pivote"] == 2] == [7]
+    cuatro = velas(FALSA_BASE + [(105, 112, 105, 111), (111, 113, 110.5, 112), (112, 114, 111, 113),
+                                 (113, 115, 112.5, 114), (114, 114.5, 106, 107)])
+    assert [x for x in calcular(cuatro, "modelos_trampa") if x["idx_pivote"] == 2] == []
+
+
+def test_ruptura_falsa_no_es_un_lg_y_el_espejo_es_dir_positiva():
+    lg = velas(FALSA_BASE + [(105, 112, 104, 109), (109, 109.5, 106, 107)])            # solo la mecha pasa de 110
+    assert [x for x in calcular(lg, "modelos_trampa") if x["idx_pivote"] == 2] == []
+    ok = FALSA_BASE + [(105, 112, 105, 111), (111, 111.5, 106, 107)]
+    esp = smc_espejo(ok)
+    e = [x for x in calcular(esp, "modelos_trampa") if x["idx_pivote"] == 2][0]
+    assert (e["dir"], e["tipo"], e["idx"]) == (1, "bajo", 5)
+
+
+def test_ruptura_falsa_anti_futuro():
+    _anti_futuro("modelos_trampa")
