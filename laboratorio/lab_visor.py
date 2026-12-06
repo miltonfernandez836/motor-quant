@@ -1258,37 +1258,52 @@ def capa_trendline_lw(v, p):
     return len(v.f3["trendline_liquidez"])
 
 
-NOMBRE_FIGURA = {"doble_techo": "Doble techo", "doble_suelo": "Doble suelo", "hch": "Hombro-cabeza-hombro",
-                 "hch_inverso": "HCH inverso"}
+ETIQUETA_FIGURA = {"doble_techo": "DT", "doble_suelo": "DS", "triple_techo": "TT", "triple_suelo": "TS",
+                   "hch": "HCH", "hch_inverso": "HCHi", "tri_s": "TRI-S", "tri_a": "TRI-A", "tri_d": "TRI-D",
+                   "cuna_a": "CUÑA-A", "cuna_d": "CUÑA-D", "canal": "CANAL", "rect": "RECT", "bandera": "BANDERA"}
+NOMBRE_FIGURA = {"doble_techo": "Doble techo", "doble_suelo": "Doble suelo", "triple_techo": "Triple techo",
+                 "triple_suelo": "Triple suelo", "hch": "Hombro-cabeza-hombro", "hch_inverso": "HCH inverso",
+                 "tri_s": "Triángulo simétrico", "tri_a": "Triángulo ascendente", "tri_d": "Triángulo descendente",
+                 "cuna_a": "Cuña ascendente", "cuna_d": "Cuña descendente", "canal": "Canal", "rect": "Rectángulo",
+                 "bandera": "Bandera"}
+COLOR_SESGO = {1: "#26a69a", -1: "#ef5350", 0: "#9e9e9e"}      # alcista verde-azulado, bajista rojo, neutra gris
 
 
 def capa_figuras_lw(v, p):
-    """#35e (paso 1): contorno fino que une los pivotes de la figura, su cuello (horizontal o inclinado) hasta que un
-    cierre lo rompe (o la última vela), el nombre de la figura y la marca «completa» al romper el cuello."""
+    """#35e: cada figura con sus líneas (cuello, o techo y suelo) y una etiqueta corta (DT, DS, TT, TS, HCH, HCHi,
+    TRI-S, TRI-A, TRI-D, CUÑA-A, CUÑA-D, CANAL, RECT, BANDERA). Color por sesgo (alcista verde-azulado, bajista rojo,
+    neutra gris; una figura neutra completa toma el color de su ruptura). Las vencidas no se dibujan. Tooltip: vela de
+    inicio, vela de ruptura y dirección. Las líneas llegan hasta la ruptura o la última vela."""
     if "figuras" not in v.f3:
         return None
-    color = "#dce775"
-    for e in v.f3["figuras"]:
-        nombre = NOMBRE_FIGURA[e["figura"]]
+    visibles = [e for e in v.f3["figuras"] if e["estado"] != "vencida"]
+    for e in visibles:
+        sesgo = e["dir"] or e["ruptura_dir"]
+        color = COLOR_SESGO[sesgo]
+        nombre, etiqueta = NOMBRE_FIGURA[e["figura"]], ETIQUETA_FIGURA[e["figura"]]
+        fin = e["idx_fin"] if e["idx_fin"] is not None else v.n - 1
+        rup = {1: "alcista (hacia arriba)", -1: "bajista (hacia abajo)"}.get(e["ruptura_dir"], "")
+        texto = (f"{nombre} · inicio: vela {e['idx_ini']} · "
+                 + (f"ruptura: vela {e['idx_fin']} · dirección {rup}" if e["estado"] == "completa"
+                    else "en formación (sin romper)"))
         pts = e["pivotes"]
         for (i0, y0), (i1, y1) in zip(pts, pts[1:]):
-            p.linea(i0, i1, y0, y1, color=color, ancho=0.9, tip=p.tip(f"{nombre} · pivotes mayores (n=4)"))
-        fin = e["idx_fin"] if e["idx_fin"] is not None else v.n - 1
-        (ia, ya) = e["cuello"][0]
-        if len(e["cuello"]) == 1:
-            yfin = ya
-        else:
-            (ib, yb) = e["cuello"][1]
-            yfin = ya + (yb - ya) / (ib - ia) * (fin - ia)
-        p.linea(ia, fin, ya, yfin, color=color, ancho=0.9, dash=[3, 3],
-                tip=p.tip(f"Cuello de {nombre.lower()} · {'completa' if e['idx_fin'] is not None else 'sin romper'}"))
-        cima = max(pts, key=lambda q: q[1] if e["dir"] == -1 else -q[1])
-        p.texto(cima[0], cima[1], nombre, color, "t" if e["dir"] == -1 else "b", 10, min_sp=MIN_SP["textos"])
-        if e["idx_fin"] is not None:
-            p.marcador(e["idx_fin"], yfin, "cuadrado", color, 5, "completa", "b" if e["dir"] == -1 else "t",
-                       p.tip(f"{nombre} completa: un cierre rompió el cuello (vela {e['idx_fin']})"),
-                       min_sp=MIN_SP["estructura"])
-    return len(v.f3["figuras"])
+            p.linea(i0, i1, y0, y1, color=color, ancho=0.9, tip=p.tip(texto))
+        lineas = [e["cuello"]] if e["cuello"] else [e["sup"], e["inf"]]
+        for pares in lineas:
+            (ia, ya) = pares[0]
+            if len(pares) == 1:
+                yfin = ya
+            else:
+                (ib, yb) = pares[1]
+                yfin = ya + (yb - ya) / (ib - ia) * (fin - ia)
+            p.linea(ia, fin, ya, yfin, color=color, ancho=1.0, dash=[3, 3], tip=p.tip(texto))
+        p.texto(e["idx_ini"], max(y for _, y in pts) if sesgo != 1 else min(y for _, y in pts), etiqueta, color,
+                "t" if sesgo != 1 else "b", 10, min_sp=MIN_SP["textos"])
+        if e["estado"] == "completa":
+            p.marcador(e["idx_fin"], v.df["close"].iloc[e["idx_fin"]], "cuadrado", color, 5, "completa",
+                       "b" if e["ruptura_dir"] == -1 else "t", p.tip(texto), min_sp=MIN_SP["estructura"])
+    return len(visibles)
 
 
 def _capa_futura_lw(clave, color):

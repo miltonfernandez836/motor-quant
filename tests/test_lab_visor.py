@@ -851,16 +851,35 @@ def test_35_trendline_dibuja_lineas_inclinadas_con_marca_de_barrido(mundo, compl
         assert all(it["txt"] == "barrido" for it in marcas)
 
 
-def test_35e_figuras_dibuja_contorno_cuello_nombre_y_marca_completa(completo):
+def test_35e_figuras_dibuja_lineas_etiqueta_corta_color_por_sesgo_y_tooltip(mundo, completo):
+    etiquetas = {"DT", "DS", "TT", "TS", "HCH", "HCHi", "TRI-S", "TRI-A", "TRI-D", "CUÑA-A", "CUÑA-D", "CANAL", "RECT",
+                 "BANDERA"}
+    assert set(visor.ETIQUETA_FIGURA.values()) == etiquetas
+    assert visor.COLOR_SESGO == {1: "#26a69a", -1: "#ef5350", 0: "#9e9e9e"}
     for tf in ("M15", "H1", "H4"):
         capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["35e"]
         assert not capa["pendiente"] and not capa["solo_m15"] and not capa["por_defecto"]
-        nombres = {it["txt"] for it in capa["items"] if it["k"] == "t"}
-        assert nombres <= {"Doble techo", "Doble suelo", "Hombro-cabeza-hombro", "HCH inverso"}
-        assert (capa["cuantos"] > 0) or tf != "M15"
+        assert {it["txt"] for it in capa["items"] if it["k"] == "t"} <= etiquetas
         cuellos = [it for it in capa["items"] if it["k"] == "l" and it["dash"]]
-        assert len(cuellos) == capa["cuantos"]
+        assert len(cuellos) >= capa["cuantos"]                          # cuello, o techo y suelo, por figura
+        assert all(it["color"] in visor.COLOR_SESGO.values() for it in capa["items"] if it["k"] in ("l", "t", "m"))
+        assert all("inicio: vela" in it["tip"] for it in capa["items"] if it["k"] == "l" and it.get("tip"))
         assert all(it["txt"] == "completa" for it in capa["items"] if it["k"] == "m")
+        assert (capa["cuantos"] > 0) or tf != "M15"
+
+
+def test_35e_no_dibuja_las_figuras_vencidas(mundo):
+    from types import SimpleNamespace
+    fig = {"figura": "rect", "dir": 0, "pivotes": [(1, 120.0), (2, 90.0), (3, 120.0), (4, 90.0)], "cuello": [],
+           "sup": [(1, 120.0), (3, 120.0)], "inf": [(2, 90.0), (4, 90.0)], "conocido_en": 5, "idx_ini": 1,
+           "eventos": [(12, "vencida")], "idx_fin": 12, "estado": "vencida", "ruptura_dir": 0}
+    viva = dict(fig, eventos=[], idx_fin=None, estado="en formación")
+    v = SimpleNamespace(f3={"figuras": [fig, viva]}, n=20, df=mundo[0]["M15"])
+    p = visor.Primitivas("35e", 1)
+    assert visor.capa_figuras_lw(v, p) == 1
+    assert {it["txt"] for it in p.items if it["k"] == "t"} == {"RECT"}
+    assert all(it["color"] == "#9e9e9e" for it in p.items)
+
 
 
 def test_14_omite_los_fvg_que_dibuja_14b_y_trae_su_nota(mundo, datos, completo):

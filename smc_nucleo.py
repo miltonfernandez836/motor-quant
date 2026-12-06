@@ -79,11 +79,21 @@ CONFIG = {
     "TL_TOL_ATR": 0.3,           # trendline: el 3er pivote a <= 0.3 ATR de la recta de los 2 primeros  [calibrar]
     "TL_MEMORIA": {"M15": 672, "H1": 168, "H4": 42},   # 1 semana desde el último evento
     "TL_POOL": 10,               # pivotes menores recientes del mismo lado que se prueban como 1º y 2º punto
-    "DT_TOL_ATR": 0.2,           # doble techo/suelo: pivotes a <= 0.2 ATR  [calibrar]
-    "DT_SEP_VELAS": 10,          # ...con al menos 10 velas entre ellos
-    "DT_VALLE_ATR": 1.0,         # ...y un valle (pico) de >= 1 ATR entre ambos  [calibrar]
-    "HCH_CABEZA_ATR": 0.5,       # HCH: la cabeza supera a los hombros en >= 0.5 ATR  [calibrar]
-    "HCH_HOMBROS_ATR": 0.3,      # ...y los hombros difieren <= 0.3 ATR (ESPECIFICACION fila 35e)  [calibrar]
+    # Figuras (#35e): umbrales por temporalidad {tf: valor} [calibrar]; un escalar vale para las tres
+    "DT_TOL_ATR": {"M15": 0.2, "H1": 0.2, "H4": 0.2},    # doble/triple techo o suelo: pivotes a <= 0.2 ATR entre sí
+    "DT_SEP_VELAS": {"M15": 10, "H1": 10, "H4": 10},     # ...con al menos 10 velas entre cada par
+    "DT_VALLE_ATR": {"M15": 1.0, "H1": 1.0, "H4": 1.0},  # ...y un valle (pico) de >= 1 ATR entre ellos
+    "HCH_CABEZA_ATR": {"M15": 0.5, "H1": 0.5, "H4": 0.5},   # HCH: la cabeza supera a los hombros en >= 0.5 ATR
+    "HCH_HOMBROS_ATR": {"M15": 0.3, "H1": 0.8, "H4": 0.8},  # ...y los hombros difieren <= este valor
+    "FIG_TOL_ATR": {"M15": 0.3, "H1": 0.3, "H4": 0.3},      # paso 2: pivotes intermedios a <= 0.3 ATR de su recta
+    "FIG_PLANA": {"M15": 0.15, "H1": 0.15, "H4": 0.15},     # «plana» = pendiente <= 0.15 ATR por cada 10 velas
+    "FIG_PARALELO": {"M15": 0.2, "H1": 0.2, "H4": 0.2},     # canal: diferencia de pendientes <= 20 %
+    "FLAG_IMPULSO_ATR": {"M15": 3.0, "H1": 3.0, "H4": 3.0},  # bandera: impulso >= 3 ATR...
+    "FLAG_IMPULSO_VELAS": {"M15": 10, "H1": 10, "H4": 10},   # ...en <= 10 velas
+    "FLAG_RETROCESO": {"M15": 0.5, "H1": 0.5, "H4": 0.5},    # retroceso <= 50 % del impulso
+    "FLAG_MIN_VELAS": {"M15": 5, "H1": 5, "H4": 5},          # canal de 5 a 20 velas
+    "FLAG_MAX_VELAS": {"M15": 20, "H1": 20, "H4": 20},
+    "FIG_VENCE_X": {"M15": 2.0, "H1": 2.0, "H4": 2.0},       # sin romper en 2 veces su longitud → «vencida»
     # --- Capas opcionales: solo dibujo (no cambian R1-R4, puntaje, selección de zonas ni el mensaje) ---
     "CAPA_MAX_ELEMENTOS": 4,          # máximo de elementos por capa (los más cercanos al precio)
     "CAPAS": {
@@ -1170,64 +1180,229 @@ def capa_trendline(df, r, cfg, tf):
     return lineas
 
 
+def _u(cfg, clave, tf):
+    """Umbral por temporalidad: un dict {tf: valor} o un escalar para las tres."""
+    v = cfg[clave]
+    return v[tf] if isinstance(v, dict) else v
+
+
+def _recta(p1, p2):
+    """(pendiente, f(xs)) de la recta por dos puntos (idx, precio)."""
+    (i1, y1), (i2, y2) = p1, p2
+    m = (y2 - y1) / (i2 - i1)
+    return m, (lambda xs: y1 + m * (np.asarray(xs, float) - i1))
+
+
+def _final_figura(c, t0, largo, arriba, abajo, vence_x):
+    """Fin de una figura confirmada en t0 con `largo` velas de longitud. `arriba` / `abajo`: f(xs) de la línea cuya
+    ruptura por un cierre (arriba: close > f; abajo: close < f) la completa, o None. Rompe en <= t0 + vence_x·largo →
+    (idx, "completa", ±1); si no, en t0 + vence_x·largo + 1 → (idx, "vencida", 0); si aún no llegó: None."""
+    N = len(c)
+    hi = min(N - 1, t0 + int(vence_x * largo))
+    if hi > t0:
+        xs = np.arange(t0 + 1, hi + 1)
+        sube = (c[xs] > arriba(xs)) if arriba else np.zeros(len(xs), bool)
+        baja = (c[xs] < abajo(xs)) if abajo else np.zeros(len(xs), bool)
+        k = np.argmax(sube | baja)
+        if (sube | baja)[k]:
+            return int(xs[k]), "completa", 1 if sube[k] else -1
+    tv = t0 + int(vence_x * largo) + 1
+    return (tv, "vencida", 0) if tv <= N - 1 else None
+
+
 def capa_figuras(df, r, cfg, tf):
-    """#35e Figuras, paso 1 (solo pivotes mayores n=4 consecutivos del mismo lado; ATR en la vela de confirmación
-    del último pivote):
-      doble techo / suelo: 2 pivotes a <= DT_TOL_ATR, con >= DT_SEP_VELAS velas entre ellos y un valle (pico) de
-        >= DT_VALLE_ATR entre ambos; cuello = ese valle.
-      hombro-cabeza-hombro (y su inverso): 3 pivotes donde el central supera a los hombros en >= HCH_CABEZA_ATR y los
-        hombros difieren <= HCH_HOMBROS_ATR; cuello = recta por el valle (pico) de cada tramo.
-    La figura queda «completa» cuando un cierre rompe el cuello (evento «completa»). Elemento: {"figura":
-    "doble_techo"|"doble_suelo"|"hch"|"hch_inverso", "dir": −1|+1, "pivotes": [(idx, precio)], "cuello":
-    [(idx, precio)] (1 punto = horizontal, 2 = recta), "conocido_en", "eventos": [(t, "completa")], "idx_fin"}."""
+    """#35e Figuras con pivotes mayores (n=4); todo con velas <= t (cada figura nace al confirmarse su último pivote,
+    `conocido_en`). Umbrales por temporalidad en CONFIG (ver FIG_*, DT_*, HCH_*, FLAG_*).
+      Paso 1 (cuello): doble techo/suelo, triple techo/suelo (3 pivotes a <= DT_TOL_ATR, >= DT_SEP_VELAS entre cada par,
+        valle/pico de >= DT_VALLE_ATR entre ellos; cuello = el valle más bajo / pico más alto), hombro-cabeza-hombro y su
+        inverso.
+      Paso 2 (dos líneas): línea superior por 2-3 máximos sucesivos e inferior por 2-3 mínimos sucesivos (intermedios a
+        <= FIG_TOL_ATR de su recta, sin cierres fuera de las líneas); se clasifican por pendiente (ATR por 10 velas;
+        «plana» <= FIG_PLANA): rect, canal (paralelas <= FIG_PARALELO), tri_a / tri_d / tri_s, cuna_a / cuna_d; y la
+        bandera (impulso >= FLAG_IMPULSO_ATR en <= FLAG_IMPULSO_VELAS velas seguido de un canal en contra de
+        FLAG_MIN_VELAS–FLAG_MAX_VELAS velas con retroceso <= FLAG_RETROCESO).
+      Estado: «en formación» hasta que un cierre rompe una línea o el cuello («completa», con `ruptura_dir`); si no rompe
+        en FIG_VENCE_X veces su longitud, «vencida».
+    Elemento: {"figura", "dir" (sesgo −1/0/+1), "pivotes": [(idx, precio)], "cuello": [(idx, precio)] (paso 1),
+    "sup"/"inf": [(idx, precio)]*2 (paso 2), "conocido_en", "idx_ini", "eventos": [(t, "completa"|"vencida")],
+    "idx_fin", "estado", "ruptura_dir"}."""
     h, l, c = (df[k].to_numpy(float) for k in ("high", "low", "close"))
     atr = r["atr"]
     N = len(c)
+    u = lambda k: _u(cfg, k, tf)
     out = []
 
-    def rompe(cuello, techo, desde):
-        """Primera vela >= desde cuyo cierre rompe el cuello (techo: cierra bajo él; suelo: sobre él)."""
-        xs = np.arange(N)
-        if len(cuello) == 1:
-            y = np.full(N, cuello[0][1])
-        else:
-            (i1, p1), (i2, p2) = cuello
-            y = p1 + (p2 - p1) / (i2 - i1) * (xs - i1)
-        return _primero((c < y) if techo else (c > y), desde)
+    def agregar(fig, t0, arriba, abajo):
+        idxs = [i for i, _ in fig["pivotes"]]
+        fin = _final_figura(c, t0, max(idxs) - min(idxs), arriba, abajo, u("FIG_VENCE_X"))
+        fig.update({"conocido_en": t0, "idx_ini": min(idxs), "eventos": [(fin[0], fin[1])] if fin else [],
+                    "idx_fin": fin[0] if fin else None, "estado": fin[1] if fin else "en formación",
+                    "ruptura_dir": fin[2] if fin else 0})
+        out.append(fig)
+        return fig
 
+    # ---------------- paso 1: figuras con cuello ----------------
     for lado in ("alto", "bajo"):
         techo = lado == "alto"
         pv = [x for x in r["pivotes"] if x["tipo"] == lado]
-        interior = (lambda a, b: (int(a + 1 + np.argmin(l[a + 1:b])), float(l[a + 1:b].min()))) if techo else                    (lambda a, b: (int(a + 1 + np.argmax(h[a + 1:b])), float(h[a + 1:b].max())))
-        for a, b in zip(pv, pv[1:]):                                         # doble techo / suelo
-            t = b["conocido_en"]
-            if (b["idx"] - a["idx"] < cfg["DT_SEP_VELAS"] or abs(a["precio"] - b["precio"]) > cfg["DT_TOL_ATR"] * atr[t]
-                    or b["idx"] - a["idx"] < 2):
-                continue
+        interior = (lambda a, b: (int(a + 1 + np.argmin(l[a + 1:b])), float(l[a + 1:b].min()))) if techo else \
+                   (lambda a, b: (int(a + 1 + np.argmax(h[a + 1:b])), float(h[a + 1:b].max())))
+        cierra = (lambda f: (None, f)) if techo else (lambda f: (f, None))      # el techo se completa hacia abajo
+
+        def hay_valle(a, b, t):
             iv, valle = interior(a["idx"], b["idx"])
             altura = (min(a["precio"], b["precio"]) - valle) if techo else (valle - max(a["precio"], b["precio"]))
-            if altura < cfg["DT_VALLE_ATR"] * atr[t]:
+            return (iv, valle) if altura >= u("DT_VALLE_ATR") * atr[t] else None
+
+        for a, b in zip(pv, pv[1:]):                                         # doble techo / suelo
+            t = b["conocido_en"]
+            if (b["idx"] - a["idx"] < max(u("DT_SEP_VELAS"), 2)
+                    or abs(a["precio"] - b["precio"]) > u("DT_TOL_ATR") * atr[t]):
                 continue
-            cuello = [(iv, valle)]
-            fin = rompe(cuello, techo, t + 1)
-            out.append({"figura": "doble_techo" if techo else "doble_suelo", "dir": -1 if techo else 1,
-                        "pivotes": [(a["idx"], a["precio"]), (b["idx"], b["precio"])], "cuello": cuello,
-                        "conocido_en": t, "eventos": [(fin, "completa")] if fin is not None else [], "idx_fin": fin})
+            valle = hay_valle(a, b, t)
+            if valle is None:
+                continue
+            cuello = [valle]
+            agregar({"figura": "doble_techo" if techo else "doble_suelo", "dir": -1 if techo else 1,
+                     "pivotes": [(a["idx"], a["precio"]), (b["idx"], b["precio"])], "cuello": cuello}, t,
+                    *cierra(lambda xs, y=valle[1]: np.full(len(xs), y)))
+        for a, b, d in zip(pv, pv[1:], pv[2:]):                              # triple techo / suelo
+            t = d["conocido_en"]
+            precios = [a["precio"], b["precio"], d["precio"]]
+            if max(precios) - min(precios) > u("DT_TOL_ATR") * atr[t]:
+                continue
+            if b["idx"] - a["idx"] < u("DT_SEP_VELAS") or d["idx"] - b["idx"] < u("DT_SEP_VELAS"):
+                continue
+            v1, v2 = hay_valle(a, b, t), hay_valle(b, d, t)
+            if v1 is None or v2 is None:
+                continue
+            cuello = [min(v1, v2, key=lambda q: q[1]) if techo else max(v1, v2, key=lambda q: q[1])]
+            agregar({"figura": "triple_techo" if techo else "triple_suelo", "dir": -1 if techo else 1,
+                     "pivotes": [(x["idx"], x["precio"]) for x in (a, b, d)], "cuello": cuello}, t,
+                    *cierra(lambda xs, y=cuello[0][1]: np.full(len(xs), y)))
         for i_, d_, e_ in zip(pv, pv[1:], pv[2:]):                           # hombro-cabeza-hombro
             t = e_["conocido_en"]
             hombros = (i_["precio"], e_["precio"])
             sobre = (d_["precio"] - max(hombros)) if techo else (min(hombros) - d_["precio"])
-            if sobre < cfg["HCH_CABEZA_ATR"] * atr[t] or abs(i_["precio"] - e_["precio"]) > cfg["HCH_HOMBROS_ATR"] * atr[t]:
+            if (sobre < u("HCH_CABEZA_ATR") * atr[t]
+                    or abs(i_["precio"] - e_["precio"]) > u("HCH_HOMBROS_ATR") * atr[t]):
                 continue
             if d_["idx"] - i_["idx"] < 2 or e_["idx"] - d_["idx"] < 2:
                 continue
             cuello = [interior(i_["idx"], d_["idx"]), interior(d_["idx"], e_["idx"])]
             if cuello[0][0] == cuello[1][0]:
                 continue
-            fin = rompe(cuello, techo, t + 1)
-            out.append({"figura": "hch" if techo else "hch_inverso", "dir": -1 if techo else 1,
-                        "pivotes": [(x["idx"], x["precio"]) for x in (i_, d_, e_)], "cuello": cuello,
-                        "conocido_en": t, "eventos": [(fin, "completa")] if fin is not None else [], "idx_fin": fin})
+            agregar({"figura": "hch" if techo else "hch_inverso", "dir": -1 if techo else 1,
+                     "pivotes": [(x["idx"], x["precio"]) for x in (i_, d_, e_)], "cuello": cuello}, t,
+                    *cierra(_recta(*cuello)[1]))
+
+    # ---------------- paso 2: figuras de dos líneas ----------------
+    def lineas_de(seq, tol):
+        """((i1, p1), (i2, p2), f, m) por el primero y el último de `seq`, o None si algún pivote intermedio queda a
+        más de `tol` de la recta."""
+        p1, p2 = (seq[0]["idx"], seq[0]["precio"]), (seq[-1]["idx"], seq[-1]["precio"])
+        m, f = _recta(p1, p2)
+        if any(abs(x["precio"] - f([x["idx"]])[0]) > tol for x in seq[1:-1]):
+            return None
+        return p1, p2, f, m
+
+    def clasificar(su, sl):
+        pl, par = u("FIG_PLANA"), u("FIG_PARALELO")
+        sp, ip = abs(su) <= pl, abs(sl) <= pl
+        if sp and ip:
+            return "rect", 0
+        if abs(su - sl) <= par * max(abs(su), abs(sl)):
+            return "canal", 0
+        if sp and sl > pl:
+            return "tri_a", 1
+        if ip and su < -pl:
+            return "tri_d", -1
+        if su < -pl and sl > pl:
+            return "tri_s", 0
+        if su < sl and su > pl and sl > pl:
+            return "cuna_a", -1
+        if su < sl and su < -pl and sl < -pl:
+            return "cuna_d", 1
+        return None                                                       # se abre (no converge): no es figura
+
+    todos = sorted(r["pivotes"], key=lambda x: (x["conocido_en"], x["idx"]))
+    vistos = {"alto": [], "bajo": []}
+    dosl = []                                                              # (conjunto de idx, idx_fin) de las emitidas
+    for pv in todos:
+        t = pv["conocido_en"]
+        vistos[pv["tipo"]].append(pv)
+        otro = "bajo" if pv["tipo"] == "alto" else "alto"
+        tol = u("FIG_TOL_ATR") * atr[t]
+        for ka, kb in ((3, 3), (3, 2), (2, 3), (2, 2)):
+            sa = vistos["alto"][-ka:] if len(vistos["alto"]) >= ka else None
+            sb = vistos["bajo"][-kb:] if len(vistos["bajo"]) >= kb else None
+            if sa is None or sb is None:
+                continue
+            if pv["idx"] not in {x["idx"] for x in (sa if pv["tipo"] == "alto" else sb)}:
+                continue
+            if (sa if pv["tipo"] == "alto" else sb)[-1]["idx"] != pv["idx"]:
+                continue
+            ls, li = lineas_de(sa, tol), lineas_de(sb, tol)
+            if ls is None or li is None:
+                continue
+            i_s = max(sa[0]["idx"], sb[0]["idx"])
+            if i_s >= min(sa[-1]["idx"], sb[-1]["idx"]):
+                continue
+            xs = np.arange(i_s, t + 1)
+            fs, fi = ls[2], li[2]
+            if np.any(fs(xs) <= fi(xs)) or np.any(c[i_s:t + 1] > fs(xs) + tol) or np.any(c[i_s:t + 1] < fi(xs) - tol):
+                continue
+            tipo = clasificar(ls[3] * 10 / atr[t], li[3] * 10 / atr[t])
+            if tipo is None:
+                continue
+            idxs = {x["idx"] for x in sa + sb}
+            if any(idxs & prev and (fin is None or fin > t) for prev, fin in dosl):
+                continue
+            fig = agregar({"figura": tipo[0], "dir": tipo[1],
+                           "pivotes": sorted((x["idx"], x["precio"]) for x in sa + sb),
+                           "cuello": [], "sup": [ls[0], ls[1]], "inf": [li[0], li[1]]}, t, fs, fi)
+            dosl.append((idxs, fig["idx_fin"]))
+            break
+
+    # ---------------- bandera ----------------
+    orden = sorted(r["pivotes"], key=lambda x: x["idx"])
+    for a, b in zip(orden, orden[1:]):
+        if a["tipo"] == b["tipo"]:
+            continue
+        mov = b["precio"] - a["precio"]
+        tb = b["conocido_en"]
+        if abs(mov) < u("FLAG_IMPULSO_ATR") * atr[tb] or b["idx"] - a["idx"] > u("FLAG_IMPULSO_VELAS"):
+            continue
+        alc = mov > 0
+        post = [x for x in orden if b["idx"] < x["idx"] <= b["idx"] + u("FLAG_MAX_VELAS")]
+        for j in range(len(post)):
+            cand = post[:j + 1]
+            t = cand[-1]["conocido_en"]
+            sup = ([b] if alc else []) + [x for x in cand if x["tipo"] == "alto"]
+            inf = ([] if alc else [b]) + [x for x in cand if x["tipo"] == "bajo"]
+            largo = cand[-1]["idx"] - b["idx"]
+            if len(sup) < 2 or len(inf) < 2 or largo < u("FLAG_MIN_VELAS"):
+                continue
+            ret = (b["precio"] - min(x["precio"] for x in inf)) if alc else (max(x["precio"] for x in sup) - b["precio"])
+            if ret > u("FLAG_RETROCESO") * abs(mov):
+                continue
+            tol = u("FIG_TOL_ATR") * atr[t]
+            ls, li = lineas_de(sup, tol), lineas_de(inf, tol)
+            if ls is None or li is None:
+                continue
+            su, sl = ls[3] * 10 / atr[t], li[3] * 10 / atr[t]
+            en_contra = (su < 0 and sl < 0) if alc else (su > 0 and sl > 0)
+            if not en_contra or abs(su - sl) > u("FIG_PARALELO") * max(abs(su), abs(sl)):
+                continue
+            xs = np.arange(b["idx"], t + 1)
+            if (np.any(ls[2](xs) <= li[2](xs)) or np.any(c[b["idx"]:t + 1] > ls[2](xs) + tol)
+                    or np.any(c[b["idx"]:t + 1] < li[2](xs) - tol)):
+                continue
+            agregar({"figura": "bandera", "dir": 1 if alc else -1,
+                     "pivotes": [(a["idx"], a["precio"]), (b["idx"], b["precio"])]
+                                + [(x["idx"], x["precio"]) for x in cand],
+                     "cuello": [], "sup": [ls[0], ls[1]], "inf": [li[0], li[1]]}, t, ls[2], li[2])
+            break
     return sorted(out, key=lambda x: (x["conocido_en"], x["figura"]))
 
 

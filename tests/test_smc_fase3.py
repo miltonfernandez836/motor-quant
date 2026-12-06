@@ -11,7 +11,8 @@ import smc_nucleo as smc  # noqa: E402
 from test_smc_nucleo import CORTES_ANTI_FUTURO, _dfs_completos, serie_aleatoria, velas  # noqa: E402
 
 TFS = ("M15", "H1", "H4")
-DERIVADOS = {"eventos", "serie", "idx_fin", "idx_ret", "estado", "i1", "p1", "n_toques", "primer_toque", "historial"}
+DERIVADOS = {"eventos", "serie", "idx_fin", "idx_ret", "estado", "i1", "p1", "n_toques", "primer_toque", "historial",
+              "ruptura_dir"}
 
 
 def desde_cierres(cierres, rango=1.0):
@@ -356,3 +357,125 @@ def test_hch_exige_cabeza_mayor_y_hombros_parecidos():
 
 def test_figuras_anti_futuro():
     _anti_futuro("figuras")
+
+
+# ---------------------------------------------------------------------------
+# #35e Figuras, paso 2 (dos líneas), triple techo/suelo, bandera, estados y umbrales por temporalidad
+# ---------------------------------------------------------------------------
+def dos_lineas(sh, sl, n=6, h0=120.0, l0=90.0):
+    """Zigzag con un máximo en cada vela impar (h0 + sh·j) y un mínimo en cada par (l0 + sl·j)."""
+    cierres = [105.0]
+    for j in range(1, 2 * n):
+        cierres.append(h0 + sh * j if j % 2 else l0 + sl * j)
+    return cierres
+
+
+def _fig2(cierres, figura, cfg=None):
+    return [e for e in calcular(zigzag(cierres), "figuras", cfg) if e["figura"] == figura]
+
+
+@pytest.mark.parametrize("sh, sl, figura, sesgo", [
+    (0, 0, "rect", 0), (0, 1, "tri_a", 1), (-1, 0, "tri_d", -1), (-1, 1, "tri_s", 0),
+    (0.5, 1, "cuna_a", -1), (-1, -0.5, "cuna_d", 1), (1, 1, "canal", 0)])
+def test_figuras_de_dos_lineas_se_clasifican_por_pendiente(sh, sl, figura, sesgo):
+    fs = _fig2(dos_lineas(sh, sl), figura)
+    assert fs, figura
+    e = fs[0]
+    assert e["dir"] == sesgo and e["estado"] == "en formación" and e["eventos"] == [] and e["ruptura_dir"] == 0
+    assert len(e["sup"]) == 2 and len(e["inf"]) == 2 and e["cuello"] == []
+    assert e["idx_ini"] == min(i for i, _ in e["pivotes"])
+    # solo sale esa figura (y no otra de dos líneas) con esas pendientes
+    otras = {x["figura"] for x in calcular(zigzag(dos_lineas(sh, sl)), "figuras")
+             if x["figura"] in ("rect", "canal", "tri_a", "tri_d", "tri_s", "cuna_a", "cuna_d")}
+    assert otras == {figura}
+
+
+def test_una_figura_que_se_abre_o_con_pivotes_intermedios_fuera_de_la_recta_no_cuenta():
+    assert [x for x in calcular(zigzag(dos_lineas(1, -1)), "figuras")
+            if x["figura"] in ("rect", "canal", "tri_a", "tri_d", "tri_s", "cuna_a", "cuna_d")] == []   # se abre
+    cierres = dos_lineas(0, 0)
+    cierres[5] = 128.0                                      # el máximo intermedio queda lejos de la recta de los extremos
+    cierres[9] = 120.0
+    e = [x for x in calcular(zigzag(cierres), "figuras") if x["figura"] == "rect"]
+    assert all(x["pivotes"][0][0] != 1 or len(x["sup"]) == 2 for x in e)
+    assert [x for x in e if {1, 5, 9} <= {i for i, _ in x["pivotes"]}] == []
+
+
+def test_figura_completa_con_un_cierre_fuera_de_una_linea_y_vence_si_no_rompe_en_2_longitudes():
+    rect = dos_lineas(0, 0, n=3)                       # figura confirmada en t0 = 5 (longitud 3: rompe a más tardar en 11)
+    arriba = _fig2(rect + [125.0], "rect")[0]
+    assert arriba["estado"] == "completa" and arriba["ruptura_dir"] == 1 and arriba["eventos"] == [(len(rect), "completa")]
+    abajo = _fig2(rect + [85.0], "rect")[0]
+    assert abajo["estado"] == "completa" and abajo["ruptura_dir"] == -1
+    # sin romper: longitud 3 (pivotes 1–4) → «vencida» al pasar t0 + 2·3 = 11, o sea en la vela 12
+    e = _fig2(dos_lineas(0, 0, n=10), "rect")[0]
+    assert (e["conocido_en"], e["eventos"]) == (5, [(12, "vencida")]) and e["estado"] == "vencida"
+    assert e["ruptura_dir"] == 0
+    # tras vencer, otra figura puede reutilizar sus pivotes
+    assert len(_fig2(dos_lineas(0, 0, n=10), "rect")) > 1
+
+
+def test_bandera_impulso_de_3_atr_seguido_de_canal_pequeno_en_contra():
+    impulso = [100, 100.2, 100, 100.2, 100, 99, 107, 114, 122, 130]
+    flag = [123, 129, 122, 128, 121, 127, 120]
+    fs = _fig2(impulso + flag, "bandera")
+    assert fs
+    e = fs[0]
+    assert e["dir"] == 1 and e["estado"] == "en formación" and e["pivotes"][0][0] == 5 and e["pivotes"][1][0] == 9
+    assert e["sup"][0][0] == 9 and e["conocido_en"] == 15 and len(e["sup"]) == len(e["inf"]) == 2
+    rota = _fig2(impulso + flag + [131.0], "bandera")[0]
+    assert rota["estado"] == "completa" and rota["ruptura_dir"] == 1                  # sigue el impulso
+    # el espejo es una bandera bajista
+    esp = calcular(smc_espejo([(c, c + 0.5, c - 0.5, c) for c in impulso + flag]), "figuras")
+    assert [x["dir"] for x in esp if x["figura"] == "bandera"][:1] == [-1]
+
+
+def test_bandera_exige_impulso_de_3_atr_y_retroceso_de_a_lo_sumo_la_mitad():
+    suave = [100, 100.2, 100, 100.2, 100, 99, 101, 103, 105, 107] + [100, 106, 99, 105, 98, 104, 97]
+    assert _fig2(suave, "bandera") == []                                    # impulso de solo ~8 puntos (< 3 ATR)
+    profundo = [100, 100.2, 100, 100.2, 100, 99, 107, 114, 122, 130] + [105, 129, 104, 128, 103, 127, 102]
+    assert _fig2(profundo, "bandera") == []                                 # retrocede más del 50 % del impulso
+
+
+TRIPLE = np.interp(np.arange(31), [0, 1, 6, 12, 17, 23, 27, 30], [100, 110, 95, 110.2, 95.2, 110.1, 100, 90]).tolist()
+
+
+def test_triple_techo_y_suelo_con_cuello_en_el_valle_mas_bajo():
+    f = [e for e in calcular(zigzag(TRIPLE), "figuras") if e["figura"] == "triple_techo"]
+    assert len(f) == 1
+    e = f[0]
+    assert [i for i, _ in e["pivotes"]] == [1, 12, 23] and e["dir"] == -1
+    assert e["cuello"] == [(6, pytest.approx(94.5))]                          # el valle de 95 (el otro, 95.2, es más alto)
+    assert e["estado"] == "completa" and e["ruptura_dir"] == -1 and e["conocido_en"] == 24
+    esp = [x for x in calcular(smc_espejo([(c, c + 0.5, c - 0.5, c) for c in TRIPLE]), "figuras")
+           if x["figura"] == "triple_suelo"]
+    assert len(esp) == 1 and esp[0]["dir"] == 1 and esp[0]["ruptura_dir"] == 1
+
+
+def test_triple_techo_exige_picos_a_la_par_10_velas_entre_cada_par_y_valles_de_1_atr():
+    desigual = list(TRIPLE); desigual[23] = 113.0                             # el 3.er pico se separa > 0.2 ATR
+    assert [e for e in calcular(zigzag(desigual), "figuras") if e["figura"] == "triple_techo"] == []
+    cerca = np.interp(np.arange(24), [0, 1, 6, 9, 14, 23], [100, 110, 95, 110.2, 95.2, 110.1]).tolist()
+    assert [e for e in calcular(zigzag(cerca), "figuras") if e["figura"] == "triple_techo"] == []   # 3 velas entre picos
+    sin_valle = np.interp(np.arange(31), [0, 1, 6, 12, 17, 23, 27, 30],
+                          [100, 110, 109.5, 110.2, 95.2, 110.1, 100, 90]).tolist()
+    assert [e for e in calcular(zigzag(sin_valle), "figuras") if e["figura"] == "triple_techo"] == []
+
+
+def test_umbral_de_hombros_por_temporalidad_m15_0_3_h1_y_h4_0_8():
+    assert smc.CONFIG["HCH_HOMBROS_ATR"] == {"M15": 0.3, "H1": 0.8, "H4": 0.8}
+    for clave in ("DT_TOL_ATR", "DT_SEP_VELAS", "DT_VALLE_ATR", "HCH_CABEZA_ATR", "FIG_TOL_ATR", "FIG_PLANA",
+                  "FIG_PARALELO", "FLAG_IMPULSO_ATR", "FLAG_RETROCESO", "FIG_VENCE_X"):
+        assert set(smc.CONFIG[clave]) == {"M15", "H1", "H4"} and len(set(smc.CONFIG[clave].values())) == 1, clave
+    base = calcular(zigzag(HCH), "figuras")
+    atr = smc.detectar(zigzag(HCH), "M15", {"N_PIVOTE": 1, "N_IRL": 1, "ATR_VENTANA": 3})["atr"][13]
+    asimetrico = list(HCH); asimetrico[12] = 108.2 + 0.5 * atr            # hombros a 0.5 ATR de diferencia
+    df = zigzag(asimetrico)
+    r = smc.detectar(df, "M15", {"N_PIVOTE": 1, "N_IRL": 1, "ATR_VENTANA": 3})
+    full = dict(smc.CONFIG)
+    hch = lambda tf: [e for e in smc.capa_figuras(df, r, full, tf) if e["figura"] == "hch"]
+    assert hch("M15") == [] and len(hch("H1")) == 1 and len(hch("H4")) == 1
+
+
+def test_figuras_dos_lineas_anti_futuro():
+    _anti_futuro("figuras", seed=2)
