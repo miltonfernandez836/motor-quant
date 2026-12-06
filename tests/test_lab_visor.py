@@ -83,9 +83,8 @@ def test_hasta_lo_posterior_no_cambia_nada_del_visor(m15):
     for datos in (m15, roto):
         dfs, _ = visor.preparar(datos, hasta)
         res, elementos = visor.analizar(dfs)
-        precio = float(dfs["M15"]["close"].iloc[-1])
-        fig = visor.figura(dfs, res, elementos, "t", len(dfs["M15"]))
-        salidas.append((fig.to_json(), visor.filas_panel(res, elementos, precio)))
+        fig = visor.figura(dfs, res, elementos, "t", len(dfs["M15"]), interactivo=True)
+        salidas.append((fig.to_json(), dfs["M15"].to_json()))
     assert salidas[0] == salidas[1]
 
 
@@ -113,7 +112,10 @@ def test_el_visor_con_hasta_solo_entrega_al_nucleo_velas_hasta_t(entorno):
     for tf, d in vistos[0].items():
         assert d.index[-1] + visor.DURACION[tf] <= hasta, tf
     pagina = (carpeta / "visor_BOOM500.html").read_text(encoding="utf-8")
-    assert f"hasta {hasta:%Y-%m-%d %H:%M} UTC" in pagina and 'id="zonas"' in pagina
+    assert f"hasta {hasta:%Y-%m-%d %H:%M} UTC" in pagina and 'id="zonas"' not in pagina
+    for control in ("Velas visibles", 'data-n="100"', 'data-n="800"', "Todas", "Ajustar Y", "Zoom: ambos",
+                    "Reiniciar vista", "plotly_doubleclick"):
+        assert control in pagina, control
 
 
 def test_hasta_anterior_a_los_datos_es_un_error_claro(entorno):
@@ -311,21 +313,27 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
     assert [max(c.x) for c in cajas] == [m15["index"][t["idx_fin"]].strftime(visor.FMT) for t in cerrados]
 
 
-def test_panel_una_fila_por_zona_viva_o_mitigada_con_porcentajes_rotulados(mundo):
-    dfs, res, elementos, _ = mundo
-    filas = visor.filas_panel(res, elementos, float(dfs["M15"]["close"].iloc[-1]))
-    estados = [z["estado"] for z in res["M15"]["zonas"]]
-    assert len(filas) == sum(estados.count(e) for e in ("fresca", "tocada", "mitigada")) > 0
-    columnas = {c: i for i, c in enumerate(visor.COLUMNAS_PANEL)}
-    for fila in filas:
-        assert len(fila) == len(visor.COLUMNAS_PANEL)
-        assert fila[columnas["Posición en el TR"]][0].startswith(("pos. ", "—"))
-        prof = fila[columnas["Profundidad"]][0]
-        assert prof.startswith("prof. ") if fila[columnas["Tipo"]][0] == "Decisional" else prof == "—"
-    html = visor.panel(filas)
-    assert html.count("<tr>") == len(filas) + 1 and "pos. " in html
+def test_hover_de_zona_lleva_pos_y_prof_y_la_pagina_no_tiene_tabla(mundo):
+    fig = _figura(mundo)
+    hover = [x for t in _de_capa(fig, "Zonas vivas M15") if t.hoverinfo == "text" for x in [t.text]]
+    assert hover and any("pos. " in x for x in hover)
+    for n, z in visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]:
+        assert ("prof. " in visor.detalle(z)) == (z["prof_pct"] is not None)
+    pagina = visor.pagina(visor.figura(*mundo[:3], "t", len(mundo[0]["M15"]), interactivo=True), "t", mundo[0])
+    assert "<table" not in pagina and "filas_panel" not in dir(visor)
 
 
-def test_sin_tp_ni_ifc_y_sin_porcentajes_de_zona_en_el_grafico(mundo):
+def test_figura_interactiva_a_ventana_completa_con_leyenda_horizontal_y_400_velas(mundo):
+    dfs = mundo[0]
+    fig = _figura(mundo, interactivo=True)
+    assert fig.layout.height is None and fig.layout.autosize and fig.layout.legend.orientation == "h"
+    assert fig.layout.dragmode == "pan"
+    assert fig.layout.xaxis.range[0] == dfs["M15"].index[-400].strftime(visor.FMT)
+    assert len(fig.data[0].x) == len(dfs["M15"])
+    pagina = visor.pagina(fig, "t", dfs)
+    assert "height:100vh" in pagina and "innerWidth >= 900" in pagina and '"responsive": true' in pagina
+
+
+def test_sin_tp_ni_ifc_en_el_grafico(mundo):
     textos = _textos(_figura(mundo, max_capa=0))
-    assert textos and not any("TP" in x or "IFC" in x or "pos." in x or "prof." in x for x in textos)
+    assert textos and not any("TP" in x or "IFC" in x for x in textos)

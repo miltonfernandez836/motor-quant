@@ -22,6 +22,7 @@ se omite; las capas futuras aparecen solas cuando smc.calcular_capas devuelva su
 import argparse
 import asyncio
 import html
+import json
 import os
 import sys
 import time
@@ -41,7 +42,7 @@ from reporte_smc import exportar_png  # noqa: E402  (solo se usa; el Lite no se 
 CONFIG_VISOR = {
     "VENTANAS": {"M15": 5000, "H1": 1250, "H4": 312, "D1": 52},   # ventana de 52 días
     "VELAS_PNG": 800,
-    "ANCHO_PNG": 1700, "ALTO": 900,
+    "ANCHO_PNG": 1700, "ALTO": 900, "VELAS_INICIALES": 400,
     "CDC_ULTIMOS": 4,            # fila 8   (con --max-capa 0 se dibujan todos)
     "STRONG_WEAK_ULTIMOS": 6,    # fila 5   (con --max-capa 0 se dibujan todos)
     "TIMEOUT_PNG_S": 120,
@@ -158,6 +159,16 @@ def marcas(z):
                                        ("FVG", z["fvg"] is not None)) if hay]
 
 
+def detalle(z):
+    """Texto del hover de una zona: rango, posición en el TR y profundidad (los porcentajes viven aquí)."""
+    partes = [f"{z['dir']} {z['bajo']:.1f}–{z['alto']:.1f}"]
+    if z["pos_tr"] is not None:
+        partes.append(f"pos. {z['pos_tr']:.0f} % ({z['etiqueta_pd']})")
+    if z["prof_pct"] is not None:
+        partes.append(f"prof. {z['prof_pct']:.0f} %")
+    return "<br>".join(partes)
+
+
 def etiqueta(n, z):
     tipo = "EXT" if z["tipo"] == "Extremo" else "DEC"
     return " · ".join([f"{n} · {tipo} {z['puntaje']}/4", z["estado"]] + marcas(z))
@@ -251,7 +262,7 @@ def capa_zonas_vivas(v, p):
             continue
         texto = etiqueta(n, z)
         p.rect(v.xi(z["idx_ob"]), v.x_der, z["bajo"], z["alto"], fill="toself",
-               texto=f"{texto}<br>{z['dir']} {z['bajo']:.1f}–{z['alto']:.1f}",
+               texto=f"{texto}<br>{detalle(z)}",
                fillcolor=f"rgba({rgb},{0.38 if z['estado'] == 'fresca' else 0.12})",
                line=dict(color=f"rgba({rgb},0.95)", width=1.5, dash="solid" if z["tipo"] == "Extremo" else "dash"))
         if z["idx_ob"] < v.i0:
@@ -377,7 +388,7 @@ def capa_mitigadas(v, p):
             x0, x1 = v.xi(z["idx_ob"]), v.x[fin]
             xs += [x0, x1, x1, x0, x0, None]
             ys += [z["bajo"], z["bajo"], z["alto"], z["alto"], z["bajo"], None]
-            textos += [f"{etiqueta(n, z)}<br>{z['dir']} {z['bajo']:.1f}–{z['alto']:.1f}"] * 6
+            textos += [f"{etiqueta(n, z)}<br>{detalle(z)}"] * 6
             total += 1
         if xs:
             p(x=xs, y=ys, mode="lines", text=textos, hoverinfo="text",
@@ -555,7 +566,7 @@ REGISTRO = (                                                                    
 
 
 # =====================================================================
-# Figura, panel y salida
+# Figura, página y salida
 # =====================================================================
 def titulo(simbolo, dfs, res, t_fin):
     sesgo = lambda tf: res[tf]["sesgo"].replace("rango", "lateral")
@@ -564,8 +575,10 @@ def titulo(simbolo, dfs, res, t_fin):
             f"H1 {sesgo('H1')} · H4 {sesgo('H4')}")
 
 
-def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
-    """Gráfico de las últimas n_velas. agrupar > 0 junta pastillas a esa distancia en velas (imagen fija)."""
+def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0, interactivo=False):
+    """Gráfico de las últimas n_velas. agrupar > 0 junta pastillas a esa distancia en velas (imagen fija).
+    interactivo=True (página HTML): sin alto fijo ni título (van en la página), leyenda horizontal arriba y rango
+    inicial de las últimas VELAS_INICIALES velas."""
     v = Vista(dfs, res, elementos, n_velas, max_capa, agrupar)
     df = v.df.iloc[v.i0:]
     fig = go.Figure(go.Candlestick(
@@ -583,6 +596,17 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
         for trazo in lapiz.trazos:
             trazo.update(legendgroup=capa.nombre, showlegend=False, visible=visible)
             fig.add_trace(trazo)
+    if interactivo:
+        j0 = max(0, v.n - CONFIG_VISOR["VELAS_INICIALES"])
+        ini = v.df.iloc[j0:]
+        pad = (ini["high"].max() - ini["low"].min()) * 0.05
+        fig.update_layout(
+            template="plotly_dark", autosize=True, height=None, width=None, xaxis_rangeslider_visible=False,
+            margin=dict(l=55, r=20, t=8, b=30), hovermode="closest", dragmode="pan",
+            legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="bottom", groupclick="togglegroup"),
+            xaxis=dict(range=[v.x[j0], v.x_der]),
+            yaxis=dict(range=[float(ini["low"].min() - pad), float(ini["high"].max() + pad)]))
+        return fig
     fig.update_layout(
         title=texto_titulo, template="plotly_dark", height=CONFIG_VISOR["ALTO"], xaxis_rangeslider_visible=False,
         margin=dict(l=55, r=20, t=60, b=95), hovermode="closest",
@@ -593,77 +617,97 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
     return fig
 
 
-COLUMNAS_PANEL = ("N", "Tipo", "Dirección", "Rango", "Estado", "Edad (velas)", "X/4", "R1", "R2", "R3", "R4",
-                  "Posición en el TR", "Profundidad", "RSI", "Divergencia", "FVG", "SMT")
-
-
-def filas_panel(res, elementos, precio):
-    """Una fila por zona viva o mitigada: lista de (texto, valor_para_ordenar). Aquí van los porcentajes."""
-    smt = {e["id"] for e in elementos.get("smt", [])}
-    ultima = res["M15"]["n_velas"] - 1
-    si = lambda b: ("✓" if b else "—", int(bool(b)))
-    vivas, mitigadas = numerar(res, precio)
-    filas = []
-    for n, z in vivas + mitigadas:
-        fin = next((i for i, e in z["historial"] if e == "mitigada"), ultima)
-        pos, prof, rsi = z["pos_tr"], z["prof_pct"], z["rsi_ob"]
-        reglas = (z["r1"], z["r2"], z["r3"], z["estado"] != "mitigada")
-        filas.append([
-            (str(n), n), (z["tipo"], z["tipo"]), (z["dir"], z["dir"]),
-            (f"{z['bajo']:.1f} – {z['alto']:.1f}", z["bajo"]), (z["estado"], z["estado"]),
-            (str(fin - z["idx_creacion"]), fin - z["idx_creacion"]), (f"{z['puntaje']}/4", z["puntaje"])]
-            + [("✓" if ok else "✗", int(ok)) for ok in reglas] + [
-            ("—", -1e9) if pos is None else (f"pos. {pos:.0f} % ({z['etiqueta_pd']})", pos),
-            ("—", -1e9) if prof is None else (f"prof. {prof:.0f} %", prof),
-            ("—", -1e9) if rsi is None else (f"{rsi:.0f}{' ✓' if z['rsi_extremo'] else ''}", rsi),
-            si(z["div_rsi"]), si(z["fvg"] is not None), si(z["id"] in smt)])
-    return filas
-
-
-def panel(filas):
-    cab = "".join(f"<th>{html.escape(c)}</th>" for c in COLUMNAS_PANEL)
-    cuerpo = "".join("<tr>" + "".join(f'<td data-v="{html.escape(str(valor))}">{html.escape(texto)}</td>'
-                                      for texto, valor in fila) + "</tr>" for fila in filas)
-    return (f'<h2>Zonas ({len(filas)}): vivas y mitigadas</h2>'
-            f'<p>Clic en un encabezado para ordenar. «pos.» = posición en el TR al nacer; «prof.» = profundidad '
-            f'del Decisional. Edad en velas M15 desde que nació (las mitigadas, hasta su mitigación).</p>'
-            f'<table id="zonas"><thead><tr>{cab}</tr></thead><tbody>{cuerpo}</tbody></table>')
-
-
 PAGINA = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITULO__</title>
 <style>
- body{font-family:system-ui,sans-serif;background:#111;color:#e0e0e0;margin:0;padding:8px}
- h2{font-size:1.1rem;margin:16px 8px 4px} p{margin:4px 8px 10px;color:#aaa;font-size:.85rem}
- table{border-collapse:collapse;margin:0 8px 30px;font-size:.85rem}
- th,td{border:1px solid #333;padding:4px 9px;text-align:center;white-space:nowrap}
- th{background:#222;cursor:pointer;user-select:none;position:sticky;top:0}
- tbody tr:nth-child(even){background:#181818}
+ html,body{height:100%;margin:0;padding:0;background:#111;color:#e0e0e0;font-family:system-ui,sans-serif;overflow:hidden}
+ body{display:flex;flex-direction:column;height:100vh}
+ #barra{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:3px 6px;background:#1b1b1b;
+        border-bottom:1px solid #333;font-size:.78rem}
+ #barra .tit{color:#aaa;margin-right:6px}
+ #barra .grupo{display:flex;align-items:center;gap:3px;margin-right:8px}
+ #barra button{background:#2a2a2a;color:#e0e0e0;border:1px solid #444;border-radius:3px;padding:2px 8px;
+               font-size:.78rem;cursor:pointer}
+ #barra button:hover{background:#3a3a3a} #barra button.act{background:#37506b;border-color:#5b86b0}
+ #reglas{display:none;padding:2px 8px;font-size:.75rem;color:#bbb;background:#161616}
+ #grafico{flex:1 1 auto;min-height:0;width:100%}
+ #grafico .plotly-graph-div{height:100%!important;width:100%!important}
 </style></head><body>
-__GRAFICO__
-__PANEL__
+<div id="barra">
+ <span class="tit">__TITULO__</span>
+ <span class="grupo">Velas visibles:
+  <button data-n="100">100</button><button data-n="200">200</button><button data-n="400">400</button>
+  <button data-n="800">800</button><button data-n="0">Todas</button></span>
+ <span class="grupo"><button id="ajustar">Ajustar Y</button>
+  <button id="zoom" title="Cambia entre zoom en ambos ejes, solo horizontal o solo vertical">Zoom: ambos</button>
+  <button id="reiniciar">Reiniciar vista</button>
+  <button id="leyenda">Leyenda: mostrar/ocultar</button></span>
+</div>
+<div id="reglas">__REGLAS__</div>
+<div id="grafico">__GRAFICO__</div>
 <script>
-document.querySelectorAll("#zonas th").forEach(function(th, col){
-  th.addEventListener("click", function(){
-    var cuerpo = document.querySelector("#zonas tbody"), asc = th.dataset.asc !== "1";
-    th.dataset.asc = asc ? "1" : "0";
-    Array.from(cuerpo.rows).sort(function(a, b){
-      var x = a.cells[col].dataset.v, y = b.cells[col].dataset.v, nx = Number(x), ny = Number(y);
-      var r = (isNaN(nx) || isNaN(ny)) ? x.localeCompare(y) : nx - ny;
-      return asc ? r : -r;
-    }).forEach(function(f){ cuerpo.appendChild(f); });
-  });
+var VELAS = __VELAS__;
+var gd = document.querySelector("#grafico .plotly-graph-div");
+var X0 = gd.layout.xaxis.range.slice(), Y0 = gd.layout.yaxis.range.slice();
+var X_DER = X0[1], ZOOMS = [["ambos", false, false], ["solo horizontal", false, true], ["solo vertical", true, false]], iz = 0;
+function limite(a, b){              // índices [i, j) de las velas con a <= hora <= b
+  var i = 0, j = VELAS.x.length;
+  while (i < j && VELAS.x[i] < a) i++;
+  var k = i; while (k < VELAS.x.length && VELAS.x[k] <= b) k++;
+  return [i, k];
+}
+function rangoY(a, b){
+  var ij = limite(a, b); if (ij[0] >= ij[1]) return null;
+  var lo = Infinity, hi = -Infinity;
+  for (var t = ij[0]; t < ij[1]; t++){ if (VELAS.lo[t] < lo) lo = VELAS.lo[t]; if (VELAS.hi[t] > hi) hi = VELAS.hi[t]; }
+  var pad = (hi - lo) * 0.05 || 1;
+  return [lo - pad, hi + pad];
+}
+function ajustarY(){
+  var r = gd._fullLayout.xaxis.range, y = rangoY(String(r[0]), String(r[1]));
+  if (y) Plotly.relayout(gd, {"yaxis.range": y, "yaxis.autorange": false});
+}
+function ultimas(n){
+  var xa = n === 0 ? VELAS.x[0] : VELAS.x[Math.max(0, VELAS.x.length - n)];
+  var y = rangoY(xa, X_DER);
+  Plotly.relayout(gd, {"xaxis.range": [xa, X_DER], "yaxis.range": y, "xaxis.autorange": false, "yaxis.autorange": false});
+}
+function reiniciar(){
+  Plotly.relayout(gd, {"xaxis.range": X0, "yaxis.range": Y0, "xaxis.autorange": false, "yaxis.autorange": false});
+}
+document.querySelectorAll("button[data-n]").forEach(function(b){
+  b.addEventListener("click", function(){ ultimas(Number(b.dataset.n)); });
 });
+document.getElementById("ajustar").addEventListener("click", ajustarY);
+document.getElementById("reiniciar").addEventListener("click", reiniciar);
+document.getElementById("zoom").addEventListener("click", function(){
+  iz = (iz + 1) % ZOOMS.length;
+  this.textContent = "Zoom: " + ZOOMS[iz][0];
+  Plotly.relayout(gd, {"xaxis.fixedrange": ZOOMS[iz][1], "yaxis.fixedrange": ZOOMS[iz][2]});
+});
+var leyendaVisible = window.innerWidth >= 900;
+function aplicarLeyenda(){
+  document.getElementById("reglas").style.display = leyendaVisible ? "block" : "none";
+  Plotly.relayout(gd, {showlegend: leyendaVisible});
+}
+document.getElementById("leyenda").addEventListener("click", function(){ leyendaVisible = !leyendaVisible; aplicarLeyenda(); });
+gd.on("plotly_doubleclick", reiniciar);
+aplicarLeyenda();
 </script>
 </body></html>
 """
 
 
-def pagina(fig, filas, texto_titulo):
-    grafico = fig.to_html(full_html=False, include_plotlyjs=True, config={"scrollZoom": True, "responsive": True})
-    return (PAGINA.replace("__TITULO__", html.escape(texto_titulo))
-            .replace("__PANEL__", panel(filas)).replace("__GRAFICO__", grafico))
+def pagina(fig, texto_titulo, dfs):
+    """Página a ventana completa: barra de controles (HTML + JS sobre Plotly.relayout) y el gráfico."""
+    df = dfs["M15"]
+    velas = {"x": list(df.index.strftime(FMT)), "lo": [float(x) for x in df["low"]], "hi": [float(x) for x in df["high"]]}
+    grafico = fig.to_html(full_html=False, include_plotlyjs=True, default_width="100%", default_height="100%",
+                          config={"scrollZoom": True, "responsive": True, "doubleClick": False,
+                                  "displaylogo": False})
+    return (PAGINA.replace("__TITULO__", html.escape(texto_titulo)).replace("__REGLAS__", html.escape(LEYENDA_REGLAS))
+            .replace("__VELAS__", json.dumps(velas)).replace("__GRAFICO__", grafico))
 
 
 def leer_argumentos(argv=None):
@@ -711,11 +755,10 @@ def principal(argv=None):
     res, elementos = analizar(dfs)
     texto = titulo(args.simbolo, dfs, res, t_fin)
     os.makedirs(DIR_VISOR, exist_ok=True)
-    fig = figura(dfs, res, elementos, texto, len(dfs["M15"]), args.max_capa)
-    filas = filas_panel(res, elementos, float(dfs["M15"]["close"].iloc[-1]))
+    fig = figura(dfs, res, elementos, texto, len(dfs["M15"]), args.max_capa, interactivo=True)
     ruta_html = os.path.join(DIR_VISOR, f"visor_{args.simbolo}.html")
     with open(ruta_html, "w", encoding="utf-8") as f:
-        f.write(pagina(fig, filas, texto))
+        f.write(pagina(fig, texto, dfs))
     estados = [z["estado"] for z in res["M15"]["zonas"]]
     print(f"   {texto}\n   zonas M15: " + " · ".join(f"{e} {estados.count(e)}" for e in sorted(set(estados))))
     print(f"✅ HTML: {ruta_html}")
