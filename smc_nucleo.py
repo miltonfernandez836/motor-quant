@@ -927,7 +927,7 @@ def capa_smt(res, precio):
 # calcular_capas devuelve {clave: {tf: [elementos]}}. Todo elemento lleva 'conocido_en' (índice de vela de su
 # temporalidad en que se conoce) y, si evoluciona, 'eventos' = [(idx, nombre)]: nada en t usa velas > t.
 # =====================================================================
-FASE3_IMPLEMENTADAS = {"emas", "wick_poi", "fvg_breaker", "modelos_trampa"}      # las demás claves se irán añadiendo, una por commit
+FASE3_IMPLEMENTADAS = {"emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez"}      # las demás claves se irán añadiendo, una por commit
 FASE3_CLAVES = ("emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez", "figuras")
 
 
@@ -1092,6 +1092,82 @@ def capa_ruptura_falsa(df, r, cfg, tf):
         out.append({"dir": -1 if alto else 1, "tipo": pv["tipo"], "nivel": pv["precio"], "idx_pivote": pv["idx"],
                     "idx_ruptura": t, "idx": t2, "conocido_en": t2})
     return out
+
+
+def capa_trendline(df, r, cfg, tf):
+    """#35 Trendline de liquidez. Une 3 pivotes menores (n=2) del mismo lado alineados: mínimos ascendentes
+    (soporte) o máximos descendentes (resistencia). Al confirmarse el 3.º (t = conocido_en) se prueba, entre los
+    TL_POOL pivotes anteriores del lado, la pareja (1.º, 2.º) cuya recta pasa a <= TL_TOL_ATR·ATR del 3.º y que no
+    tiene ningún cierre más allá de ella entre el 1.º y t. Un pivote que cae sobre una línea viva solo la renueva.
+    Vida: se prolonga a la derecha con la misma pendiente hasta TL_MEMORIA[tf] velas (1 semana) desde su último
+    evento (3.º pivote, pivote que la renueva o barrido); un cierre más allá la rompe ("rota"). Barrido = la mecha
+    sale y el cierre queda dentro (una vez por episodio). Elemento: {"tipo": "soporte"|"resistencia", "i0", "p0",
+    "pendiente", "pivotes": [(idx, precio)]*3, "idx": idx del 3.º, "conocido_en", "eventos": [(t, "tercer pivote" |
+    "pivote" | "barrido" | "rota" | "vence")], "idx_fin", "i1" (fin o última vela), "p1" (precio de la recta en i1)}."""
+    h, l, c = (df[k].to_numpy(float) for k in ("high", "low", "close"))
+    atr = r["atr"]
+    N = len(c)
+    mem, tol = cfg["TL_MEMORIA"][tf], cfg["TL_TOL_ATR"]
+    por_t = {}
+    for pv in r["irls"]:
+        por_t.setdefault(pv["conocido_en"], []).append(pv)
+    pool = {"alto": [], "bajo": []}
+    lineas, vivas = [], []
+
+    def y_en(ln, t):
+        return ln["p0"] + ln["pendiente"] * (t - ln["i0"])
+
+    for t in range(N):
+        for ln in list(vivas):                                    # 1. vida de las líneas con la vela t
+            if t - ln["ultimo"] > mem:
+                ln["eventos"].append((t, "vence")); ln["idx_fin"] = t; vivas.remove(ln); continue
+            y = y_en(ln, t)
+            sop = ln["tipo"] == "soporte"
+            rota = c[t] < y if sop else c[t] > y
+            barre = (l[t] < y if sop else h[t] > y) and not rota
+            if rota:
+                ln["eventos"].append((t, "rota")); ln["idx_fin"] = t; vivas.remove(ln); continue
+            if barre and not ln["fuera"]:
+                ln["eventos"].append((t, "barrido")); ln["ultimo"] = t
+            ln["fuera"] = barre
+        for pv in por_t.get(t, []):                               # 2. pivotes menores confirmados en t
+            lado = pv["tipo"]
+            tipo = "soporte" if lado == "bajo" else "resistencia"
+            renueva = [ln for ln in vivas if ln["tipo"] == tipo
+                       and abs(pv["precio"] - y_en(ln, pv["idx"])) <= tol * atr[t]]
+            for ln in renueva:
+                ln["eventos"].append((t, "pivote")); ln["ultimo"] = t
+            if not renueva:
+                mejor = None
+                for a, b in ((a, b) for k, a in enumerate(pool[lado][-cfg["TL_POOL"]:])
+                             for b in pool[lado][-cfg["TL_POOL"]:][k + 1:]):
+                    m = (b["precio"] - a["precio"]) / (b["idx"] - a["idx"])
+                    if (m <= 0) if lado == "bajo" else (m >= 0):
+                        continue
+                    if (pv["precio"] <= b["precio"]) if lado == "bajo" else (pv["precio"] >= b["precio"]):
+                        continue
+                    dev = abs(pv["precio"] - (a["precio"] + m * (pv["idx"] - a["idx"])))
+                    if dev > tol * atr[t]:
+                        continue
+                    xs = np.arange(a["idx"], t + 1)
+                    recta = a["precio"] + m * (xs - a["idx"])
+                    if np.any(c[a["idx"]:t + 1] < recta) if lado == "bajo" else np.any(c[a["idx"]:t + 1] > recta):
+                        continue
+                    if mejor is None or dev < mejor[0]:
+                        mejor = (dev, a, b, m)
+                if mejor is not None:
+                    _, a, b, m = mejor
+                    ln = {"tipo": tipo, "i0": a["idx"], "p0": a["precio"], "pendiente": float(m),
+                          "pivotes": [(a["idx"], a["precio"]), (b["idx"], b["precio"]), (pv["idx"], pv["precio"])],
+                          "idx": pv["idx"], "conocido_en": t, "eventos": [(t, "tercer pivote")], "idx_fin": None,
+                          "ultimo": t, "fuera": False}
+                    lineas.append(ln); vivas.append(ln)
+            pool[lado].append(pv)
+    for ln in lineas:
+        ln["i1"] = ln["idx_fin"] if ln["idx_fin"] is not None else N - 1
+        ln["p1"] = float(ln["p0"] + ln["pendiente"] * (ln["i1"] - ln["i0"]))
+        del ln["ultimo"], ln["fuera"]
+    return lineas
 
 
 def _fase3(clave, res, dfs, cfg):

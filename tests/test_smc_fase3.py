@@ -232,3 +232,69 @@ def test_ruptura_falsa_no_es_un_lg_y_el_espejo_es_dir_positiva():
 
 def test_ruptura_falsa_anti_futuro():
     _anti_futuro("modelos_trampa")
+
+
+# ---------------------------------------------------------------------------
+# #35 Trendline de liquidez
+# ---------------------------------------------------------------------------
+def zigzag(cierres, med=0.5):
+    return velas([(c, c + med, c - med, c) for c in cierres])
+
+
+# mínimos 99.5 / 101.5 / 103.5 en las velas 1, 3 y 5 (pendiente 1.0); el 3.º se confirma en la vela 6
+TL_BASE = [112, 100, 112, 102, 112, 104, 112]
+CFG_TL = {"TL_TOL_ATR": 0.05}
+
+
+def _tl(df, cfg=CFG_TL):
+    return calcular(df, "trendline_liquidez", cfg)
+
+
+def test_trendline_une_tres_minimos_ascendentes_y_se_confirma_con_el_tercero():
+    ls = _tl(zigzag(TL_BASE))
+    sop = [x for x in ls if x["tipo"] == "soporte"]
+    assert len(sop) == 1
+    e = sop[0]
+    assert e["pivotes"] == [(1, 99.5), (3, 101.5), (5, 103.5)]
+    assert (e["i0"], e["p0"], e["pendiente"]) == (1, 99.5, pytest.approx(1.0))
+    assert e["conocido_en"] == 6 and e["eventos"][0] == (6, "tercer pivote") and e["idx_fin"] is None
+    assert (e["i1"], e["p1"]) == (6, pytest.approx(104.5))              # prolongada hasta la última vela
+
+
+def test_trendline_rechaza_el_tercer_pivote_fuera_de_tolerancia():
+    assert [x for x in _tl(zigzag([112, 100, 112, 102, 112, 108, 112])) if x["tipo"] == "soporte"] == []
+
+
+def test_trendline_barrido_es_mecha_fuera_con_cierre_dentro_y_la_rompe_un_cierre_fuera():
+    df = velas([(c, c + 0.5, c - 0.5, c) for c in TL_BASE]
+               + [(112, 112.5, 105.0, 111),          # idx 7: la recta vale 105.5; mecha a 105 y cierra dentro → barrido
+                  (111, 112, 110.5, 111.5),
+                  (111.5, 112, 99, 100)])            # idx 9: cierra bajo la recta (107.5) → rota
+    e = [x for x in _tl(df) if x["tipo"] == "soporte"][0]
+    nombres = [(t, n) for t, n in e["eventos"] if n in ("barrido", "rota")]
+    assert nombres == [(7, "barrido"), (9, "rota")]
+    assert e["idx_fin"] == 9 and (e["i1"], e["p1"]) == (9, pytest.approx(107.5))
+
+
+def test_trendline_se_mantiene_una_semana_desde_su_ultimo_evento_y_otro_toque_marca_otro_barrido():
+    plano = [(112, 112.5, 111.5, 112)] * 8                              # sin eventos: vence 5+1 velas después
+    df = velas([(c, c + 0.5, c - 0.5, c) for c in TL_BASE] + plano)
+    e = [x for x in _tl(df, {**CFG_TL, "TL_MEMORIA": {"M15": 5}}) if x["tipo"] == "soporte"][0]
+    assert e["eventos"][-1] == (12, "vence") and e["idx_fin"] == 12
+    # con memoria larga sigue viva, y un segundo toque dentro del plazo marca otro barrido
+    dos = velas([(c, c + 0.5, c - 0.5, c) for c in TL_BASE]
+                + [(112, 112.5, 105.0, 111), (111, 112, 110.5, 111.5), (111.5, 112, 107.0, 111),
+                   (111, 112, 110, 111.5), (111.5, 112, 109.0, 111)])
+    e = [x for x in _tl(dos, {**CFG_TL, "TL_MEMORIA": {"M15": 50}}) if x["tipo"] == "soporte"][0]
+    assert [t for t, n in e["eventos"] if n == "barrido"] == [7, 9, 11]
+    assert e["idx_fin"] is None
+
+
+def test_trendline_resistencia_espejo_con_maximos_descendentes():
+    esp = smc_espejo([(c, c + 0.5, c - 0.5, c) for c in TL_BASE])
+    res_ = [x for x in _tl(esp) if x["tipo"] == "resistencia"]
+    assert len(res_) == 1 and res_[0]["pendiente"] == pytest.approx(-1.0) and res_[0]["conocido_en"] == 6
+
+
+def test_trendline_anti_futuro():
+    _anti_futuro("trendline_liquidez")

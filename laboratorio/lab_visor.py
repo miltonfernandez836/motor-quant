@@ -1186,6 +1186,25 @@ def capa_ruptura_falsa_lw(v, p):
     return len(v.f3["modelos_trampa"])
 
 
+def capa_trendline_lw(v, p):
+    """#35: línea inclinada punteada gris por 3 pivotes menores alineados, prolongada con su pendiente hasta que la
+    rompe un cierre, caduca (1 semana sin eventos) o llega a la última vela; marca «barrido» (mecha fuera, cierre
+    dentro) en cada vela de barrido. Formato del núcleo: i0, p0, i1, p1 (+ pendiente)."""
+    if "trendline_liquidez" not in v.f3:
+        return None
+    for e in v.f3["trendline_liquidez"]:
+        nombre = "soporte" if e["tipo"] == "soporte" else "resistencia"
+        fin = "sigue vigente" if e["idx_fin"] is None else f"termina en la vela {e['idx_fin']} ({e['eventos'][-1][1]})"
+        p.linea(e["i0"], e["i1"], e["p0"], e["p1"], color=GRIS, ancho=1.1, dash=[3, 3],
+                tip=p.tip(f"Trendline de liquidez ({nombre}) · 3 pivotes · {fin}"))
+        for t, nom in e["eventos"]:
+            if nom == "barrido":
+                y = e["p0"] + e["pendiente"] * (t - e["i0"])
+                p.marcador(t, y, "x", GRIS, 5, "barrido", "b" if e["tipo"] == "soporte" else "t",
+                           p.tip(f"Barrido de la trendline · vela {t}"), min_sp=MIN_SP["estructura"])
+    return len(v.f3["trendline_liquidez"])
+
+
 def _capa_futura_lw(clave, color):
     """Indicador aún sin implementar: se dibuja cuando calcular_capas devuelva su clave (series 'serie' o
     elementos con 'bajo', 'alto' y 'idx_ini' o 'idx'). Mientras tanto la capa sale en el panel como pendiente."""
@@ -1244,8 +1263,7 @@ REGISTRO_LW = (
     CapaLW("30", "Albercas (PDH/PDL · PWH/PWL)", "Liquidez", False, "#ffa726", capa_albercas_lw, "albercas", solo_m15=True),
     CapaLW("31", "Inducement", "Liquidez", False, "#e0e0e0", capa_inducement_lw, "inducement", solo_m15=True),
     CapaLW("32", "SMT", "Contexto", False, "#ffeb3b", capa_smt_lw, "smt", solo_m15=True),
-    CapaLW("35", "Trendline de liquidez", "Fase 3", False, GRIS, _capa_futura_lw("trendline_liquidez", GRIS),
-           "trendline_liquidez"),
+    CapaLW("35", "Trendline de liquidez", "Fase 3", False, GRIS, capa_trendline_lw, "trendline_liquidez"),
     CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", capa_wick_poi_lw, "wick_poi"),
     CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", capa_fvg_invertido_lw, "fvg_breaker"),
     CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", capa_ruptura_falsa_lw, "modelos_trampa"),
