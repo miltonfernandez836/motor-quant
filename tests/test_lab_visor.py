@@ -742,3 +742,33 @@ def test_por_defecto_solo_ob_extremo_decisional_y_rsi_en_las_tres_temporalidades
         assert next(c for c in capas if c["num"] == "21")["panel"]["serie"]   # el panel del RSI trae su serie
     pagina = visor.pagina(completo)
     assert '["Por defecto", function(c){ return c.por_defecto; }]' in pagina    # el botón usa ese mismo estado
+
+
+def test_lineas_de_liquidez_sin_tope_y_terminan_donde_el_precio_las_corta(mundo, datos):
+    dfs, res, elementos, _ = mundo
+    h, l = dfs["M15"]["high"].to_numpy(float), dfs["M15"]["low"].to_numpy(float)
+
+    def corte(tipo, nivel, desde):
+        serie = (h if tipo == "alto" else l)[desde:]
+        hit = (serie > nivel) if tipo == "alto" else (serie < nivel)
+        return int(desde + hit.argmax()) if hit.any() else None
+
+    c28, c29, c30 = (_capa_lw(datos, n) for n in ("28", "29", "30"))
+    lin28 = [it for it in c28["items"] if it["k"] == "l"]
+    assert c28["cuantos"] == len(elementos["eqhl"]) == len(lin28)                   # sin tope
+    assert all(it["i1"] is None for it in lin28)                                     # hasta el borde derecho
+    assert [it["i0"] for it in lin28] == [e["idx1"] for e in elementos["eqhl"]]
+    barridas = [it for it in lin28 if "barrido" in it["tip"] and "sin barrer" not in it["tip"]]
+    assert all(it["color"].startswith("rgba(158,158,158,0.4") for it in barridas)
+    assert any(it["k"] == "t" and it["txt"].endswith("barrido") for it in c28["items"]) == bool(barridas)
+    lin29 = [it for it in c29["items"] if it["k"] == "l"]
+    assert c29["cuantos"] == len(elementos["irl_erl"]) == len(lin29)
+    for it, e in zip(lin29, elementos["irl_erl"]):
+        assert it["i0"] == e["idx"] and it["i1"] == corte(e["tipo"], e["alto"], e["idx"] + 1)
+    lin30 = [it for it in c30["items"] if it["k"] == "l"]
+    assert c30["cuantos"] == len(elementos["albercas"]) == len(lin30)
+    for it, e in zip(lin30, elementos["albercas"]):
+        assert it["i0"] == e["idx_desde"] and it["i1"] == corte(e["tipo"], e["alto"], e["idx_desde"])
+        assert (("barrido" in it["tip"]) if e["barrido"] else ("sin barrer" in it["tip"]))
+        assert (it["i1"] is None) == (not e["barrido"])
+        assert it["color"] == ("#42a5f5" if e["nombre"].startswith("PD") else "#ffa726")

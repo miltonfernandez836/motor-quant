@@ -1030,38 +1030,55 @@ def _capa_zonas_tf_lw(tf):
     return dibujar
 
 
+def _corte(v, tipo, nivel, desde):
+    """Primera vela >= desde cuya mecha supera el nivel (tipo "alto": high > nivel; "bajo": low < nivel), o None."""
+    serie = v.df["high" if tipo == "alto" else "low"].to_numpy(float)[desde:]
+    hit = (serie > nivel) if tipo == "alto" else (serie < nivel)
+    return int(desde + np.argmax(hit)) if hit.any() else None
+
+
 def capa_eqhl_lw(v, p):
+    """#28 EQH/EQL: sin tope; cada línea va del primer pivote al borde derecho aunque ya la hayan barrido (las
+    barridas, más tenues y con la marca «barrido»)."""
     if "eqhl" not in v.elementos:
         return None
-    elegidos = v.seleccionar(eq_sin_barrer(v.elementos["eqhl"], v.df))
-    h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
-    for e in elegidos:
-        piv = h if e["tipo"] == "EQH" else l
-        p.linea(e["idx1"], e["idx2"], float(piv[e["idx1"]]), float(piv[e["idx2"]]), color=GRIS, dash=[2, 3],
-                tip=p.tip(f"{e['tipo']} · dos pivotes a la misma altura"))
-        p.nivel(e["idx2"], None, e["alto"], e["tipo"], GRIS, tip=p.tip(f"{e['tipo']} · {e['alto']:.1f}"))
-    return len(elegidos)
+    todas = eq_sin_barrer(v.elementos["eqhl"], v.df)
+    for e in todas:
+        barrido = not e["sin_barrer"]
+        color = "rgba(158,158,158,0.4)" if barrido else GRIS
+        rotulo = f"{e['tipo']}{' barrido' if barrido else ''}"
+        p.nivel(e["idx1"], None, e["alto"], rotulo, color,
+                tip=p.tip(f"{e['tipo']} · dos pivotes a la misma altura · {e['alto']:.1f} · "
+                          f"{'barrido' if barrido else 'sin barrer'}"))
+    return len(todas)
 
 
 def capa_irl_erl_lw(v, p):
+    """#29 IRL/ERL: sin tope; cada línea nace en la punta de su pivote y termina en la vela donde una mecha la corta
+    (si no la cortó, llega al borde derecho)."""
     if "irl_erl" not in v.elementos:
         return None
-    elegidos = v.seleccionar(v.elementos["irl_erl"])
-    for e in elegidos:
-        p.nivel(e["idx"], None, e["alto"], e["clase"], GRIS, tip=p.tip(f"{e['clase']} · {e['alto']:.1f}"))
-    return len(elegidos)
+    for e in v.elementos["irl_erl"]:
+        fin = _corte(v, e["tipo"], e["alto"], e["idx"] + 1)
+        p.nivel(e["idx"], fin, e["alto"], e["clase"] if fin is None else None, GRIS,
+                tip=p.tip(f"{e['clase']} · {e['alto']:.1f} · "
+                          f"{'sin barrer' if fin is None else f'cortada en la vela {fin}'}"))
+    return len(v.elementos["irl_erl"])
 
 
 def capa_albercas_lw(v, p):
+    """#30 Albercas: PDH/PDL (azul) y PWH/PWL (naranja); cada línea nace al inicio del periodo y termina en la vela
+    donde el precio la corta (si no, llega al borde derecho), con la marca barrido / sin barrer."""
     if "albercas" not in v.elementos:
         return None
-    elegidos = v.seleccionar(v.elementos["albercas"])
-    for e in elegidos:
+    for e in v.elementos["albercas"]:
         color = "#42a5f5" if e["nombre"].startswith("PD") else "#ffa726"
+        fin = _corte(v, e["tipo"], e["alto"], e["idx_desde"])
         estado = "barrido" if e["barrido"] else "sin barrer"
-        p.nivel(e["idx_desde"], None, e["alto"], f"{e['nombre']} {e['alto']:.0f} ({estado})", color, dash=None,
-                tip=p.tip(f"{e['nombre']} · {e['alto']:.1f} · {estado}"))
-    return len(elegidos)
+        p.nivel(e["idx_desde"], fin, e["alto"], f"{e['nombre']} {e['alto']:.0f} ({estado})", color, dash=None,
+                tip=p.tip(f"{e['nombre']} · {e['alto']:.1f} · {estado}"
+                          + ("" if fin is None else f" · cortada en la vela {fin}")))
+    return len(v.elementos["albercas"])
 
 
 def capa_inducement_lw(v, p):
