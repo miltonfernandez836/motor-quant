@@ -4,7 +4,8 @@ No modifica ni importa deriv_datos.py: esa versión lanza error ante RateLimit s
 reintentar. Aquí se usa el mismo endpoint público (sin token) pero con reintentos y
 tiempos configurables en CONFIG["RED"] (producción) o CONFIG["RED_LARGO"] (--modo-largo).
 
-Cada corrida baja una ventana corta. Solo en --dry-run se guarda una caché local
+Cada corrida baja solo M15 = 5000 velas (5 peticiones de 1000); H1, H4 y D1 se derivan de M15 con la misma
+función que usa el laboratorio (smc_visor.preparar: ventana de 52 días, 1250/312/52). Solo en --dry-run se guarda una caché local
 (carpeta ignorada por git) para no volver a descargar durante el desarrollo.
 """
 import asyncio
@@ -17,6 +18,7 @@ import websockets
 from websockets.exceptions import WebSocketException
 
 from smc_nucleo import CONFIG
+from smc_visor import CONFIG_VISOR, preparar
 
 URL_PUBLICO = "wss://api.derivws.com/trading/v1/options/ws/public"
 MAX_POR_PETICION = 1000
@@ -118,6 +120,28 @@ async def descargar_velas_smc(simbolo, tf, cantidad=None, red=None):
     df.index = pd.to_datetime(df["epoch"], unit="s", utc=True)
     df.index.name = "datetime"
     return df[["open", "high", "low", "close"]].astype(float)
+
+
+async def descargar_m15_derivado(simbolo, cantidad=None, red=None, progreso=None):
+    """Lite: baja SOLO M15 (cantidad = CONFIG_VISOR["VENTANAS"]["M15"] = 5000, en peticiones de 1000, con los
+    reintentos y esperas de `red`) y deriva H1, H4 y D1 como el laboratorio. Devuelve ({M15, H1, H4, D1}, m15 completo).
+    La vela en formación ya viene descartada. Si falla lanza ErrorDescarga(tf="M15")."""
+    red = red or CONFIG["RED"]
+    cantidad = cantidad or CONFIG_VISOR["VENTANAS"]["M15"]
+    progreso = progreso if progreso is not None else {}
+    progreso["tf_actual"] = "M15"
+    print(f"📡 Descargando {simbolo} M15 ({cantidad} velas)...", flush=True)
+    try:
+        m15 = await descargar_velas_smc(simbolo, "M15", cantidad, red)
+    except Exception as e:
+        raise ErrorDescarga(simbolo, "M15", e) from e
+    progreso["tf_actual"] = None
+    return derivar_datos(m15), m15
+
+
+def derivar_datos(m15):
+    """{M15, H1, H4, D1} de la ventana del visor a partir de las velas M15 cerradas."""
+    return preparar(m15)[0]
 
 
 async def descargar_todo(simbolo, ventanas=None, tfs=TFS, red=None, progreso=None):

@@ -1,371 +1,183 @@
-"""Reporte SMC "lite" (BOOM500, BOOM1000, V75 con --simbolo): zonas vivas como fichas + gráfico M15 + Telegram.
+"""Reporte SMC "lite" basado en el visor: datos -> núcleo -> JSON de capas -> página HTML -> PNG (Playwright) -> Telegram.
 
-Cada corrida baja una ventana corta (datos_smc), recalcula todo desde cero (smc_nucleo)
-y no guarda datos. Variables de entorno: TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, DERIV_TOKEN.
+Una sola imagen M15 de las últimas 400 velas con SOLO las capas #12 OB Extremo, #13 OB Decisional, #14b OB + FVG,
+#21 RSI + divergencia (con su panel) y #35e Figuras; el texto va de pie de foto (máx. 1024 caracteres).
+La página es la misma del laboratorio (smc_visor.py) en «modo imagen»; el PNG lo saca Chromium sin ventana.
 
 Uso:
-    python reporte_smc.py --dry-run                      # no envía; guarda PNG y HTML
-    python reporte_smc.py --dry-run --capas fvg,eqhl     # capas opcionales (también: variable SMC_CAPAS)
-    python reporte_smc.py --velas-grafico 400
+    python reporte_smc.py --dry-run                      # guarda reporte_smc.png y reporte_smc.html, no envía
+    python reporte_smc.py --simbolo BOOM1000 --dry-run
+Requiere: pip install playwright && playwright install chromium
+Sin --dry-run necesita TELEGRAM_TOKEN y TELEGRAM_CHAT_ID.
 """
 import argparse
 import asyncio
-import copy
 import os
 import sys
 import threading
 
 import pandas as pd
-import plotly.graph_objects as go
 import requests
 
 import smc_nucleo as smc
-from datos_smc import ErrorDescarga, cargar_cache, descargar_todo, guardar_cache
+import smc_visor as visor
+from datos_smc import ErrorDescarga, cargar_cache, derivar_datos, descargar_m15_derivado, guardar_cache
 
 SIMBOLO = "BOOM500"
-NOMBRE_ACTIVO = smc.CONFIG["ACTIVOS"][SIMBOLO]["nombre"]   # nombre por defecto de las funciones de presentación
+NOMBRE_ACTIVO = smc.CONFIG["ACTIVOS"][SIMBOLO]["nombre"]
 LIMITE_CAPTION = 1024           # máximo de texto de una foto en Telegram
 FIN_MENSAJE = "No es señal de entrada."
-VELA_S = 900
-
-# Capas opcionales cuya lógica ya está implementada (Fase 1: ninguna)
-CAPAS_IMPLEMENTADAS = {"fvg", "eqhl", "irl_erl", "albercas", "inducement", "smt"}   # Fase 2 (apagadas por defecto)
-NOMBRE_CAPA = {"fvg": "FVG + IFC", "eqhl": "EQH/EQL", "irl_erl": "IRL / ERL", "albercas": "Albercas D1/W1",
-               "inducement": "Inducement", "smt": "SMT"}
-COLOR_CAPA = {"fvg": "#4fc3f7", "eqhl": "#ffcc80", "irl_erl": "#4dd0e1", "albercas": "#aed581",
-              "inducement": "#f48fb1", "smt": "#ffeb3b"}
-
-COLOR = {  # (relleno, borde)
-    "COMPRA": ("rgba(38,166,154,0.22)", "rgba(38,166,154,0.95)"),
-    "VENTA": ("rgba(239,83,80,0.22)", "rgba(239,83,80,0.95)"),
-}
-
-
-# =====================================================================
-# Mensaje (imagen + texto como caption, máx. 1024 caracteres)
-# =====================================================================
+CAPAS_LITE = ("12", "13", "14b", "21", "35e")          # únicas capas encendidas en la imagen
+VELAS_RSI_DIV = 20              # divergencia «activa»: la del OB de las últimas 20 velas
+VELAS_FIGURAS = 50              # figuras con su evento (confirmación o ruptura) en las últimas 50 velas
+MAX_FIGURAS = 5
 MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 FLECHA = {"alcista": "↑", "bajista": "↓"}          # 'rango' (u otro) -> ↔
-LEYENDA = "R1 liquidez barrida · R2 rompió estructura · R3 punto interno · R4 sin mitigar"
 
 
+# =====================================================================
+# Pie de foto
+# =====================================================================
 def encabezado_sesgo(res):
-    return f"H4: {res['H4']['sesgo']} | H1: {res['H1']['sesgo']}"
+    f = lambda tf: FLECHA.get(res[tf]["sesgo"], "↔")
+    return f"Sesgo: H4 {f('H4')} · H1 {f('H1')}"
 
 
-def etiqueta_corta(n, z):
-    return f"{n} · {'EXT' if z['tipo'] == 'Extremo' else 'DEC'} {z['puntaje']}/4"
+def distancia_pct(z, precio):
+    """% del precio entre el precio y el borde más cercano de la zona (0 si el precio está dentro)."""
+    if z["bajo"] <= precio <= z["alto"]:
+        return 0.0
+    return min(abs(precio - z["bajo"]), abs(precio - z["alto"])) / precio * 100
 
 
-def linea_zona(n, z):
-    """N · bajo–alto · tipo · X/4 · falla R# (solo las que fallan) · TP {TP1} [· premium/descuento/fuera TR]."""
-    fallan = [r for r, ok in (("R1", z["r1"]), ("R2", z["r2"]), ("R3", z["r3"]),
-                              ("R4", z["estado"] != "mitigada")) if not ok]
-    tp1 = z.get("tp1")
-    partes = [str(n), f"{z['bajo']:.0f}–{z['alto']:.0f}", z["tipo"], f"{z['puntaje']}/4"]
-    if fallan:
-        partes.append("falla " + " ".join(fallan))
-    partes.append(f"TP {tp1:.0f}" if tp1 is not None else "TP s/d")
-    pos = z.get("pos_tr")
-    if pos is not None:
-        partes.append("fuera TR" if pos < 0 or pos > 100 else ("descuento" if pos < 50 else "premium"))
+def linea_zona(n, z, con_fvg, precio):
+    tipo = "EXT" if z["tipo"] == "Extremo" else "DEC"
+    d = distancia_pct(z, precio)
+    partes = [str(n), f"{z['bajo']:.0f}–{z['alto']:.0f}", tipo] + (["+FVG"] if con_fvg else []) \
+        + ["en la zona" if d == 0 else f"a {d:.1f} %"]
     return " · ".join(partes)
 
 
-def linea_fuera(fuera):
-    """Las 2 zonas H1/H4 fuera del gráfico más cercanas al precio y '+N más'."""
-    if not fuera:
-        return ""
-    partes = [f"{f['tf']} {f['dir'].lower()} {(f['alto'] if not f['arriba'] else f['bajo']):.0f} "
-              f"({f['dist_pct']:+.1f}%)" for f in fuera[:2]]
-    if len(fuera) > 2:
-        partes.append(f"+{len(fuera) - 2} más")
-    return "Fuera del gráfico: " + " · ".join(partes)
+def linea_rsi(v):
+    """RSI 14 actual y la divergencia activa (la de un OB de las últimas VELAS_RSI_DIV velas), si la hay."""
+    ult = len(v.df) - 1
+    valor = v.rsi[-1]
+    texto = "RSI 14: " + ("—" if pd.isna(valor) else f"{valor:.0f}")
+    activas = [z for z in v.m15["zonas"] if z["div_rsi"] and ult - z["div_ref"]["idx"] <= VELAS_RSI_DIV]
+    if activas:
+        z = max(activas, key=lambda w: w["div_ref"]["idx"])
+        texto += (f" · divergencia {'alcista' if z['signo'] == 1 else 'bajista'} "
+                  f"(hace {ult - z['div_ref']['idx']} velas)")
+    return texto
 
 
-def armar_mensaje(res, cands, precio, hora, fuera=(), nombre=NOMBRE_ACTIVO):
-    """Texto del caption. 'cands' ya viene en el orden de numeración (el mismo del gráfico):
-    COMPRA primero y luego VENTA, cada una por cercanía. Si pasa de 1024 caracteres se recorta
-    primero la línea de zonas fuera del gráfico; las fichas nunca se recortan."""
-    sesgo = lambda tf: FLECHA.get(res[tf]["sesgo"], "↔")
-    cab = [f"📊 {nombre} M15 · {hora.day} {MESES[hora.month - 1]} {hora:%H:%M} · Precio {precio:.0f}",
-           f"Sesgo: H4 {sesgo('H4')} · H1 {sesgo('H1')}"]
+def linea_figuras(v):
+    """Figuras (#35e) en formación o completas con su evento en las últimas VELAS_FIGURAS velas, las más
+    recientes primero: «DT completa ↓ (hace 12 velas)»; None si no hay."""
+    ult = len(v.df) - 1
+    fila = []
+    for e in v.f3.get("figuras", []):
+        if e["estado"] == "vencida":
+            continue
+        ref = e["idx_fin"] if e["estado"] == "completa" else e["conocido_en"]
+        if ult - ref > VELAS_FIGURAS:
+            continue
+        estado = "completa " + visor.FLECHA_RUPTURA[e["ruptura_dir"]] if e["estado"] == "completa" else "en formación"
+        fila.append((ref, f"{visor.ETIQUETA_FIGURA[e['figura']]} {estado} (hace {ult - ref} velas)"))
+    if not fila:
+        return None
+    fila.sort(key=lambda x: -x[0])
+    return "Figuras: " + " · ".join(t for _, t in fila[:MAX_FIGURAS])
+
+
+def armar_mensaje(res, v, hora, nombre=NOMBRE_ACTIVO, limite=LIMITE_CAPTION):
+    """Pie de foto. `v` = visor.Vista M15 (misma numeración N que las etiquetas del gráfico). Orden: título, sesgo,
+    COMPRA, VENTA, RSI, figuras, aviso. Si pasa de `limite` se quita primero la línea de figuras; si aún así no cabe,
+    se acortan las zonas más lejanas (con «+N más»), nunca el resto."""
+    precio = v.precio
+    con_fvg = {z["id"] for _, z, *_ in visor.pares_ob_fvg(v)}
+    cabeza = [f"📊 {nombre} M15 · {hora.day} {MESES[hora.month - 1]} {hora:%H:%M} UTC · Precio {precio:.0f}",
+              encabezado_sesgo(res)]
     bloques = []
     for dir_, icono in (("COMPRA", "🟢"), ("VENTA", "🔴")):
-        zs = [(n, z) for n, z in enumerate(cands, 1) if z["dir"] == dir_]
-        if zs:
-            contra = any(z["contra"] for _, z in zs)
-            bloques.append([f"{icono} {dir_} " + ("(⚠ contra sesgo)" if contra else "(a favor del sesgo)")]
-                           + [linea_zona(n, z) for n, z in zs])
-    if not bloques:
-        bloques.append(["Sin zonas vivas (frescas o tocadas) por ahora."])
+        lineas = [linea_zona(n, z, z["id"] in con_fvg, precio) for n, z in v.vivas if z["dir"] == dir_]
+        if lineas:
+            bloques.append((f"{icono} {dir_}", lineas))
+    cola = [linea_rsi(v)]
+    figuras = linea_figuras(v)
 
-    def armar(con_fuera):
-        secciones = ["\n".join(cab)] + ["\n".join(b) for b in bloques] + [LEYENDA]
-        if con_fuera and fuera:
-            secciones.append(linea_fuera(fuera))
-        secciones.append(FIN_MENSAJE)
-        return "\n\n".join(secciones)
+    def armar(con_figuras, recorte):
+        partes = list(cabeza)
+        for titulo, lineas in bloques:
+            partes.append(titulo)
+            partes += lineas[:len(lineas) - recorte.get(titulo, 0)]
+            if recorte.get(titulo):
+                partes.append(f"+{recorte[titulo]} más")
+        partes += cola + ([figuras] if con_figuras and figuras else []) + [FIN_MENSAJE]
+        return "\n".join(partes)
 
-    texto = armar(True)
-    return texto if len(texto) <= LIMITE_CAPTION else armar(False)
+    texto = armar(True, {})
+    if len(texto) <= limite:
+        return texto
+    texto = armar(False, {})
+    recorte = {}
+    while len(texto) > limite and any(len(l) - recorte.get(t, 0) > 1 for t, l in bloques):
+        # quita la zona más lejana del bloque más largo
+        t = max(bloques, key=lambda b: len(b[1]) - recorte.get(b[0], 0))[0]
+        recorte[t] = recorte.get(t, 0) + 1
+        texto = armar(False, recorte)
+    return texto
 
 
 # =====================================================================
-# Gráfico
+# Página y PNG
 # =====================================================================
-def _x(index, i):
-    return index[i].strftime("%Y-%m-%d %H:%M:%S")
+def construir_html(dfs, res, elementos, v, nombre, n_velas):
+    """Página en modo imagen: SOLO M15 (las demás temporalidades solo sirven para el sesgo), n_velas visibles."""
+    titulo = f"{nombre} M15 · {v.df.index[-1]:%Y-%m-%d %H:%M} UTC · H1 {res['H1']['sesgo']} · H4 {res['H4']['sesgo']}"
+    d = visor.datos_tf(dfs, res, elementos, "M15", titulo, smc.CONFIG["CAPA_MAX_ELEMENTOS"])
+    d["velas_iniciales"] = n_velas
+    return visor.pagina({"titulo": titulo, "tfs": {"M15": d}, "grupos": list(visor.GRUPOS)})
 
 
-def _rect(x0, x1, y0, y1):
-    return [x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0]
+def url_imagen(ruta_html):
+    return "file:///" + os.path.abspath(ruta_html).replace("\\", "/").lstrip("/") + \
+        "#tf=M15&modo=imagen&capas=" + ",".join(CAPAS_LITE)
 
 
-class Capas:
-    """Cada capa = un grupo de leyenda de Plotly (se enciende/apaga con un clic)."""
+async def capturar_png(ruta_html, ruta_png, timeout_s, ancho=1600, alto=900, escala=2):
+    """Abre la página con Chromium sin ventana y guarda la captura cuando el gráfico avisa `window.__listo`.
+    Falla con ErrorReporte si Playwright no está, si la página lanza un error JS o si se agota `timeout_s`."""
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError as e:
+        raise ErrorReporte("falta playwright (pip install playwright && playwright install chromium)") from e
+    errores = []
 
-    def __init__(self, fig):
-        self.fig = fig
-        self.grupos = {}
+    async def _trabajo():
+        async with async_playwright() as pw:
+            nav = await pw.chromium.launch(headless=True, args=["--no-sandbox"])
+            try:
+                pagina = await nav.new_page(viewport={"width": ancho, "height": alto}, device_scale_factor=escala)
+                pagina.on("pageerror", lambda e: errores.append(str(e)))
+                await pagina.goto(url_imagen(ruta_html))
+                await pagina.wait_for_function("window.__listo === true", timeout=timeout_s * 1000)
+                if errores:
+                    raise ErrorReporte(f"la página del gráfico falló: {errores[0]}")
+                await pagina.screenshot(path=ruta_png)
+            finally:
+                await nav.close()
 
-    def registrar(self, nombre, color, visible=True):
-        """Entrada de leyenda del grupo (siempre existe, aunque no tenga dibujos)."""
-        if nombre in self.grupos:
-            return
-        self.grupos[nombre] = color
-        self.fig.add_trace(go.Scatter(
-            x=[None], y=[None], mode="lines", name=nombre, legendgroup=nombre,
-            showlegend=True, line=dict(color=color, width=3),
-            visible=True if visible else "legendonly", hoverinfo="skip"))
-
-    def trazo(self, nombre, **kw):
-        kw.setdefault("hoverinfo", "skip")
-        self.fig.add_trace(go.Scatter(legendgroup=nombre, showlegend=False, **kw))
-
-
-def rango_eje_y(df15, n_velas, cands=()):
-    """Rango del eje Y = velas visibles + todas las zonas M15 dibujadas, con un margen del 1%.
-    Las zonas H1/H4 lejanas NO lo estiran (van como flecha en el borde)."""
-    vis = df15.iloc[-n_velas:]
-    ymin = min([float(vis["low"].min())] + [z["bajo"] for z in cands])
-    ymax = max([float(vis["high"].max())] + [z["alto"] for z in cands])
-    pad = (ymax - ymin) * 0.01
-    return [ymin - pad, ymax + pad]
-
-
-def construir_figura(df15, res, cands, n_velas, activas, fuera=(), nombre=NOMBRE_ACTIVO, extra=None):
-    m15 = res["M15"]
-    index = m15["index"]
-    n_tot = len(index)
-    i0 = max(0, n_tot - n_velas)
-    vis = df15.iloc[i0:]
-    xs = [_x(index, i) for i in range(i0, n_tot)]
-    x_izq = xs[0]
-    x_der = (index[-1] + pd.Timedelta(seconds=VELA_S * 8)).strftime("%Y-%m-%d %H:%M:%S")
-    rango_y = rango_eje_y(df15, n_velas, cands)
-
-    fig = go.Figure()
-    fig.add_trace(go.Candlestick(
-        x=xs, open=vis["open"], high=vis["high"], low=vis["low"], close=vis["close"],
-        name=nombre, showlegend=False,
-        increasing_line_color="#26a69a", decreasing_line_color="#ef5350"))
-    capas = Capas(fig)
-
-    # Orden de la leyenda: capas del núcleo siempre activas
-    capas.registrar("OB Extremo", "#26a69a")
-    capas.registrar("OB Decisional", "#80cbc4")
-    capas.registrar("TR de trabajo + 50%", "#ffd54f")
-    capas.registrar("TR en formación", "#bcaaa4")
-    capas.registrar("Strong/Weak points", "#ba68c8")
-    capas.registrar("CDC", "#ff9800")
-    capas.registrar("Franjas H1", "#90a4ae")
-    capas.registrar("Franjas H4", "#78909c")
-
-    # --- Franjas de fondo H1 / H4 (zonas vivas que tocan el rango visible del eje Y)
-    precio = float(df15["close"].iloc[-1])
-    rotulos = []   # (y, tf, texto) de las franjas: se separan verticalmente al final
-    for tf in ("H4", "H1"):
-        r = res[tf]
-        grupo = f"Franjas {tf}"
-        for z in smc.candidatas(r, precio, 10**6):
-            if z["alto"] < rango_y[0] or z["bajo"] > rango_y[1]:
-                continue
-            xr, yr = _rect(x_izq, x_der, z["bajo"], z["alto"])
-            capas.trazo(grupo, x=xr, y=yr, mode="lines", fill="toself",
-                        fillcolor="rgba(144,164,174,0.10)" if tf == "H1" else "rgba(120,144,156,0.14)",
-                        line=dict(color="rgba(144,164,174,0.35)", width=1, dash="dot"))
-            rotulos.append((z["alto"], tf, f"{tf} {'EXT' if z['tipo'] == 'Extremo' else 'DEC'} {z['dir'][0]}"))
-
-
-    # --- Flechas en el borde del gráfico: zonas H1/H4 vivas fuera del eje (el eje no se estira)
-    span = rango_y[1] - rango_y[0]
-    ys_flechas = []   # posiciones fijas de las etiquetas de flecha (también cuentan para la separación)
-    x_flecha = (index[-1] + pd.Timedelta(seconds=VELA_S * 5)).strftime("%Y-%m-%d %H:%M:%S")
-    for arriba in (True, False):
-        for k, f in enumerate([f for f in fuera if f["arriba"] == arriba]):
-            y = rango_y[1] - span * (0.03 + 0.035 * k) if arriba else rango_y[0] + span * (0.03 + 0.035 * k)
-            ys_flechas.append(y)
-            capas.trazo(f"Franjas {f['tf']}", x=[x_flecha], y=[y], mode="markers+text",
-                        marker=dict(symbol="triangle-up" if arriba else "triangle-down", size=11,
-                                    color="#cfd8dc"),
-                        text=[f"{f['tf']} {f['bajo']:.0f}-{f['alto']:.0f} ({f['dist_pct']:+.1f}%)"],
-                        textposition="middle left", textfont=dict(size=10, color="#cfd8dc"))
-
-    # Etiquetas H1/H4 del borde derecho: separación vertical mínima entre ellas y respecto a las flechas
-    sep = span * 0.03
-    puestas = list(ys_flechas)
-    for y, tf, texto in sorted(rotulos):
-        paso = sep if y < (rango_y[0] + rango_y[1]) / 2 else -sep   # se aleja hacia el centro del gráfico
-        while any(abs(y - q) < sep for q in puestas):
-            y += paso
-        puestas.append(y)
-        capas.trazo(f"Franjas {tf}", x=[x_der], y=[y], mode="text", textposition="top left",
-                    text=[texto], textfont=dict(size=10, color="#b0bec5"), cliponaxis=False)
-
-    # --- TR de trabajo (último ESTABLECIDO): su 50% separa premium de descuento
-    tr = m15["tr_trabajo"]
-    if tr is not None and tr["alto"] > tr["bajo"]:
-        xa = _x(index, max(tr["idx_ini"], i0))
-        medio = (tr["alto"] + tr["bajo"]) / 2
-        xr, yr = _rect(xa, x_der, tr["bajo"], tr["alto"])
-        capas.trazo("TR de trabajo + 50%", x=xr, y=yr, mode="lines",
-                    line=dict(color="rgba(255,213,79,0.55)", width=1))
-        capas.trazo("TR de trabajo + 50%", x=[xa, x_der], y=[medio, medio], mode="lines",
-                    line=dict(color="rgba(255,213,79,0.9)", width=1, dash="dash"))
-        capas.trazo("TR de trabajo + 50%", x=[x_der], y=[medio], mode="text", textposition="top left",
-                    text=[f"TR de trabajo {'alcista' if tr['dir'] == 1 else 'bajista'} · 50%"],
-                    textfont=dict(size=10, color="#ffd54f"))
-
-    # --- TR en formación: aparte, línea fina y etiqueta propia
-    trf = m15["tr_formacion"]
-    if trf is not None and trf["alto"] > trf["bajo"]:
-        xa = _x(index, max(trf["idx_ini"], i0))
-        xr, yr = _rect(xa, x_der, trf["bajo"], trf["alto"])
-        capas.trazo("TR en formación", x=xr, y=yr, mode="lines",
-                    line=dict(color="rgba(188,170,164,0.6)", width=0.6, dash="dot"))
-        capas.trazo("TR en formación", x=[x_der], y=[trf["bajo"]], mode="text", textposition="bottom left",
-                    text=[f"TR {'alcista' if trf['dir'] == 1 else 'bajista'} en formación"],
-                    textfont=dict(size=9, color="#bcaaa4"))
-
-    # --- Strong / weak points (los más recientes visibles)
-    visibles = [p for p in m15["puntos"] if p["idx"] >= i0][-6:]
-    nombres = {"strong_low": "Strong L", "strong_high": "Strong H",
-               "weak_high": "Weak H", "weak_low": "Weak L"}
-    if visibles:
-        capas.trazo("Strong/Weak points",
-                    x=[_x(index, p["idx"]) for p in visibles], y=[p["precio"] for p in visibles],
-                    mode="markers+text", text=[nombres[p["tipo"]] for p in visibles],
-                    textposition=["bottom center" if p["tipo"].endswith("low") else "top center" for p in visibles],
-                    marker=dict(symbol=["diamond" if p["tipo"].startswith("strong") else "diamond-open"
-                                        for p in visibles], size=9, color="#ba68c8"),
-                    textfont=dict(size=10, color="#ce93d8"))
-
-    # --- CDC
-    for e in [e for e in m15["eventos"] if e["tipo"] == "CDC" and e["idx"] >= i0][-4:]:
-        capas.trazo("CDC", x=[_x(index, max(e["idx_nivel"], i0)), _x(index, e["idx"])],
-                    y=[e["nivel"], e["nivel"]], mode="lines+text", text=["", "CDC"],
-                    textposition="top left", line=dict(color="#ff9800", width=1.5, dash="dashdot"),
-                    textfont=dict(size=11, color="#ffb74d"))
-
-    # --- Zonas vivas M15 (rectángulos desde la vela del OB hasta el borde derecho)
-    for n, z in enumerate(cands, 1):
-        grupo = f"OB {z['tipo']}"
-        relleno, borde = COLOR[z["dir"]]
-        nacio_antes = z["idx_ob"] < i0
-        xa = _x(index, max(z["idx_ob"], i0))
-        xr, yr = _rect(xa, x_der, z["bajo"], z["alto"])
-        capas.trazo(grupo, x=xr, y=yr, mode="lines", fill="toself", fillcolor=relleno,
-                    line=dict(color=borde, width=1.5, dash="solid" if z["tipo"] == "Extremo" else "dash"))
-        capas.trazo(grupo, x=[xa, x_der], y=[z["medio"], z["medio"]], mode="lines",
-                    line=dict(color=borde, width=0.8, dash="dot"))
-        texto = etiqueta_corta(n, z)
-        if nacio_antes:   # nació antes de la ventana visible: se indica su fecha de origen
-            texto += f" · desde {index[z['idx_ob']].strftime('%d/%m %H:%M')}"
-        # Si la zona empieza cerca del borde derecho, la etiqueta va hacia la izquierda (no se corta)
-        cerca_borde = (z["idx_ob"] - i0) / max(1, n_tot - i0 + 8) > 0.8
-        capas.trazo(grupo, x=[xa], y=[z["alto"]], mode="text", text=[texto], cliponaxis=False,
-                    textposition="top left" if cerca_borde else "top right",
-                    textfont=dict(size=12, color="white"))
-
-    # --- Capas opcionales de la Fase 2 (apagadas por defecto; solo dibujo). 'extra' = elementos ya elegidos
-    extra = extra or {}
-    for clave in [c for c in NOMBRE_CAPA if c in activas]:
-        capas.registrar(NOMBRE_CAPA[clave], COLOR_CAPA[clave])
-    _dibujar_capas(capas, df15, index, i0, x_izq, x_der, extra, cands)
-
-    fig.update_layout(
-        title=f"{nombre} M15 | {encabezado_sesgo(res)}",
-        template="plotly_dark", width=1400, height=800, xaxis_rangeslider_visible=False,
-        margin=dict(l=50, r=30, t=90, b=40),
-        legend=dict(orientation="h", y=1.07, x=0, groupclick="togglegroup"),
-        xaxis=dict(range=[x_izq, x_der]), yaxis=dict(range=rango_y))
-    return fig
-
-
-def _dibujar_capas(capas, df15, index, i0, x_izq, x_der, extra, cands):
-    """Dibuja las capas de la Fase 2 que vengan en 'extra' (cada una es un grupo de leyenda)."""
-    def x_desde(i):
-        return _x(index, max(i, i0))
-
-    for e in extra.get("fvg", []):
-        g, col = NOMBRE_CAPA["fvg"], COLOR_CAPA["fvg"]
-        relleno = "rgba(79,195,247,0.16)" if e["dir"] == 1 else "rgba(255,171,145,0.16)"
-        borde = col if e["dir"] == 1 else "#ffab91"
-        xr, yr = _rect(x_desde(e["idx_ifc"]), x_der, e["bajo"], e["alto"])
-        capas.trazo(g, x=xr, y=yr, mode="lines", fill="toself", fillcolor=relleno, line=dict(color=borde, width=0.8))
-        capas.trazo(g, x=[x_der], y=[e["alto"]], mode="text", textposition="top left", cliponaxis=False,
-                    text=[f"FVG {'↑' if e['dir'] == 1 else '↓'} {e['estado']} {e['pct_relleno'] * 100:.0f}%"],
-                    textfont=dict(size=9, color=borde))
-        if e["idx_ifc"] >= i0:   # IFC: la vela t-2 que abre el hueco
-            ob = [n for n, z in enumerate(cands, 1) if z["idx_ob"] == e["idx_ifc"]]
-            texto = f"IFC = OB {ob[0]}" if ob else "IFC"
-            if ob:
-                print(f"ℹ️ El IFC de un FVG ({_x(index, e['idx_ifc'])}) coincide con el OB {ob[0]} dibujado.")
-            alcista = e["dir"] == 1
-            capas.trazo(g, x=[_x(index, e["idx_ifc"])], y=[float(df15["low" if alcista else "high"].iloc[e["idx_ifc"]])],
-                        mode="markers+text", text=[texto], textposition="bottom center" if alcista else "top center",
-                        marker=dict(symbol="circle-open", size=9, color=borde), textfont=dict(size=9, color=borde),
-                        cliponaxis=False)
-
-    for e in extra.get("eqhl", []):
-        g, col = NOMBRE_CAPA["eqhl"], COLOR_CAPA["eqhl"]
-        capas.trazo(g, x=[x_desde(e["idx1"]), x_der], y=[e["alto"], e["alto"]], mode="lines+text",
-                    text=["", f"{e['tipo']} {e['alto']:.0f}"], textposition="top left", cliponaxis=False,
-                    line=dict(color=col, width=1, dash="dot"), textfont=dict(size=9, color=col))
-
-    for e in extra.get("irl_erl", []):
-        g = NOMBRE_CAPA["irl_erl"]
-        irl = e["clase"] == "IRL"
-        col = "#4dd0e1" if irl else "#e0e0e0"
-        capas.trazo(g, x=[x_desde(e["idx"]), x_der], y=[e["alto"], e["alto"]], mode="lines+text",
-                    text=["", f"{e['clase']} {e['alto']:.0f}"], textposition="top left", cliponaxis=False,
-                    line=dict(color=col, width=0.8 if irl else 1.2, dash="dot" if irl else "dash"),
-                    textfont=dict(size=9, color=col))
-
-    for e in extra.get("albercas", []):
-        g, col = NOMBRE_CAPA["albercas"], COLOR_CAPA["albercas"]
-        capas.trazo(g, x=[x_desde(e["idx_desde"]), x_der], y=[e["alto"], e["alto"]], mode="lines+text",
-                    text=["", f"{e['nombre']} {e['alto']:.0f} ({'barrido' if e['barrido'] else 'sin barrer'})"],
-                    textposition="top left", cliponaxis=False,
-                    line=dict(color=col, width=1.2, dash="dash"), textfont=dict(size=9, color=col))
-
-    for e in extra.get("inducement", []):
-        g, col = NOMBRE_CAPA["inducement"], COLOR_CAPA["inducement"]
-        x_piv = max(e["t_pivote"].strftime("%Y-%m-%d %H:%M:%S"), x_izq)
-        capas.trazo(g, x=[x_piv, _x(index, e["idx_lg"])], y=[e["alto"], e["alto"]], mode="lines",
-                    line=dict(color=col, width=0.8, dash="dot"))
-        capas.trazo(g, x=[_x(index, e["idx_lg"])], y=[e["alto"]], mode="markers+text",
-                    text=[f"Inducement {e['clase']}"], textposition="top center" if e["tipo"] == "alto" else "bottom center",
-                    marker=dict(symbol="x", size=9, color=col), textfont=dict(size=9, color=col), cliponaxis=False)
-
-    for e in extra.get("smt", []):
-        g, col = NOMBRE_CAPA["smt"], COLOR_CAPA["smt"]
-        z = next((z for z in cands if z["id"] == e["id"]), None)
-        if z is not None:
-            capas.trazo(g, x=[x_desde(z["idx_ob"])], y=[z["bajo"]], mode="markers+text", text=["SMT"],
-                        textposition="bottom right", marker=dict(symbol="star", size=11, color=col),
-                        textfont=dict(size=10, color=col), cliponaxis=False)
+    try:
+        await asyncio.wait_for(_trabajo(), timeout_s + 5)
+    except ErrorReporte:
+        raise
+    except asyncio.TimeoutError as e:
+        raise ErrorReporte(f"Chromium no terminó el gráfico (más de {timeout_s:.0f} s)") from e
+    except Exception as e:
+        if errores:
+            raise ErrorReporte(f"la página del gráfico falló: {errores[0]}") from e
+        raise ErrorReporte(f"no se pudo generar el PNG (¿playwright / chromium?): {e!r}") from e
 
 
 # =====================================================================
@@ -420,10 +232,9 @@ def notificar_error(motivo, token, chat_id, dry_run=False, timeout_http=10, nomb
 
 
 def leer_argumentos(argv=None):
-    ap = argparse.ArgumentParser(description="Reporte SMC lite")
+    ap = argparse.ArgumentParser(description="Reporte SMC lite (imagen del visor + pie de foto)")
     ap.add_argument("--dry-run", action="store_true",
                     help="no envía a Telegram; guarda PNG y HTML en local (y usa/crea la caché de velas)")
-    ap.add_argument("--capas", default="", help="capas opcionales separadas por coma")
     ap.add_argument("--velas-grafico", type=int, default=400)
     ap.add_argument("--simbolo", default=SIMBOLO, choices=list(smc.CONFIG["ACTIVOS"]),
                     help="activo de CONFIG[\"ACTIVOS\"] (por defecto BOOM500)")
@@ -434,109 +245,58 @@ def leer_argumentos(argv=None):
     return ap.parse_args(argv)
 
 
-def configurar_capas(texto, texto_entorno=""):
-    """Capas pedidas por --capas (texto) y por la variable SMC_CAPAS (texto_entorno), misma sintaxis
-    'a,b'. Una capa desconocida en --capas es un error; en la variable solo se avisa y se ignora
-    (un error de tipeo en la variable de GitHub no debe tumbar el reporte)."""
-    cfg = copy.deepcopy(smc.CONFIG)
-    pedidas = {c.strip() for c in texto.split(",") if c.strip()}
-    desconocidas = pedidas - set(cfg["CAPAS"])
-    if desconocidas:
-        print(f"❌ Capas desconocidas: {sorted(desconocidas)}. Disponibles: {sorted(cfg['CAPAS'])}")
-        sys.exit(2)
-    del_entorno = {c.strip() for c in texto_entorno.split(",") if c.strip()}
-    if del_entorno - set(cfg["CAPAS"]):
-        print(f"⚠️ SMC_CAPAS tiene capas desconocidas, se ignoran: {sorted(del_entorno - set(cfg['CAPAS']))}")
-    pedidas |= del_entorno & set(cfg["CAPAS"])
-    for c in pedidas:
-        cfg["CAPAS"][c] = True
-        if c not in CAPAS_IMPLEMENTADAS:
-            print(f"ℹ️ La capa '{c}' existe en CONFIG pero su lógica llega en una fase posterior; se ignora.")
-    return cfg, pedidas
-
-
-def exportar_png(fig, ruta, timeout_s):
-    """Exporta el PNG en un hilo daemon con tope: kaleido puede colgarse sin lanzar ningún error."""
-    resultado = {}
-
-    def _trabajo():
-        try:
-            fig.write_image(ruta)
-        except BaseException as e:
-            resultado["error"] = e
-
-    hilo = threading.Thread(target=_trabajo, daemon=True)
-    hilo.start()
-    hilo.join(timeout_s)
-    if hilo.is_alive():
-        raise ErrorReporte(f"kaleido no respondió (más de {timeout_s:.0f} s exportando el PNG)")
-    if "error" in resultado:
-        raise ErrorReporte(f"no se pudo generar el PNG (¿kaleido?): {resultado['error']!r}") from resultado["error"]
-
-
 def perfil_de_red(cfg, args):
     return cfg["RED_LARGO"] if args.modo_largo else cfg["RED"]
 
 
 async def obtener_datos(args, cfg, red, progreso):
-    """Velas de las 4 temporalidades. Con --dry-run reutiliza la caché (< 1 h) y guarda la descarga."""
+    """{M15, H1, H4, D1}: M15 = 5000 velas y el resto derivado. Con --dry-run reutiliza la caché (< 1 h; solo guarda
+    M15) y guarda la descarga."""
+    activo = cfg["ACTIVOS"][args.simbolo]
     if args.dry_run and not args.sin_cache:
-        c = cargar_cache(cfg["ACTIVOS"][args.simbolo]["cache"], max_edad_s=cfg["CACHE_MAX_EDAD_S"])
+        c = cargar_cache(activo["cache"], tfs=("M15",), max_edad_s=cfg["CACHE_MAX_EDAD_S"])
         if c:
             print(f"♻️ --dry-run: uso las velas en caché ({c[1] / 60:.0f} min de antigüedad); "
                   f"--sin-cache fuerza una descarga nueva.")
-            return c[0]
-    activo = cfg["ACTIVOS"][args.simbolo]
-    datos = await descargar_todo(activo["codigo"], red=red, progreso=progreso)
+            return derivar_datos(c[0]["M15"])
+    dfs, m15 = await descargar_m15_derivado(activo["codigo"], red=red, progreso=progreso)
     if args.dry_run:
         try:
-            guardar_cache(activo["cache"], datos)
+            guardar_cache(activo["cache"], {"M15": m15})
         except OSError as e:
             print(f"⚠️ No se pudo guardar la caché: {e!r}")
-    return datos
+    return dfs
 
 
-async def principal(args, cfg, activas, red, progreso, token, chat_id):
+async def principal(args, cfg, red, progreso, token, chat_id):
     if os.getenv("DERIV_TOKEN"):
         print("🕵️ DERIV_TOKEN detectado (el endpoint público no lo necesita).")
     if not args.dry_run and not (token and chat_id):
         raise ErrorReporte("faltan TELEGRAM_TOKEN / TELEGRAM_CHAT_ID (usa --dry-run para probar sin enviar)")
 
     activo = cfg["ACTIVOS"][args.simbolo]
-    activo_nombre = activo["nombre"]
-    datos = await obtener_datos(args, cfg, red, progreso)
+    dfs = await obtener_datos(args, cfg, red, progreso)
 
-    print("🧠 Calculando estructura, zonas y liquidez...")
-    res = smc.analizar(datos, cfg)
-    df15 = datos["M15"]
-    precio = float(df15["close"].iloc[-1])
-    # Numeración N (mensaje y gráfico): COMPRA primero y VENTA después, cada una por cercanía al precio
-    cands = sorted(smc.candidatas(res["M15"], precio, sin_solape=True),
-                   key=lambda z: (z["dir"] != "COMPRA", smc._distancia(z, precio)))
-    y_min, y_max = rango_eje_y(df15, args.velas_grafico, cands)
-    fuera = smc.zonas_fuera_de_rango(res, precio, y_min, y_max, k=cfg["MAX_FUERA_RANGO"])
-    mensaje = armar_mensaje(res, cands, precio, df15.index[-1], fuera, activo_nombre)
+    print("🧠 Calculando estructura, zonas y capas...")
+    res, elementos = visor.analizar(dfs)
+    v = visor.Vista(dfs, res, elementos, args.velas_grafico, cfg["CAPA_MAX_ELEMENTOS"], 0)
+    mensaje = armar_mensaje(res, v, dfs["M15"].index[-1], activo["nombre"])
     print("\n" + mensaje + "\n")
-    print(f"(precio actual {precio:.2f} | zonas M15 totales {len(res['M15']['zonas'])} | "
-          f"candidatas {len(cands)} | H1/H4 fuera del eje {len(fuera)})")
+    print(f"(precio actual {v.precio:.2f} | zonas M15 {len(res['M15']['zonas'])} | vivas {len(v.vivas)} | "
+          f"velas M15 {len(dfs['M15'])})")
 
-    extra = {}
-    if activas & CAPAS_IMPLEMENTADAS:   # capas de la Fase 2: solo dibujo, no tocan fichas ni mensaje
-        crudo = smc.calcular_capas(res, datos, activas & CAPAS_IMPLEMENTADAS, cfg)
-        ids_dibujadas = {z["id"] for z in cands}
-        crudo["smt"] = [e for e in crudo.get("smt", []) if e["id"] in ids_dibujadas]
-        desde = max(0, len(df15) - args.velas_grafico)
-        extra = {k: smc.seleccionar_capa(v, precio, y_min, y_max, desde, cfg["CAPA_MAX_ELEMENTOS"])
-                 for k, v in crudo.items()}
-        print("🧩 Capas activas: " + ", ".join(f"{NOMBRE_CAPA[k]} ({len(v)})" for k, v in extra.items()))
-    fig = construir_figura(df15, res, cands, args.velas_grafico, activas, fuera, activo_nombre, extra)
-    ruta_png = activo["png"]
+    ruta_html, ruta_png = activo["html"], activo["png"]
+    with open(ruta_html, "w", encoding="utf-8") as f:
+        f.write(construir_html(dfs, res, elementos, v, activo["nombre"], args.velas_grafico))
     if args.dry_run:
-        ruta_html = activo["html"]
-        fig.write_html(ruta_html, include_plotlyjs="cdn")
         print(f"💾 HTML guardado: {os.path.abspath(ruta_html)}")
-    exportar_png(fig, ruta_png, cfg["TIMEOUT_PNG_S"])
+    await capturar_png(ruta_html, ruta_png, cfg["TIMEOUT_PNG_S"])
     print(f"✅ PNG guardado: {os.path.abspath(ruta_png)}")
+    if not args.dry_run:
+        try:
+            os.remove(ruta_html)       # solo se conserva en --dry-run
+        except OSError:
+            pass
 
     if args.dry_run:
         print("🧪 --dry-run: no se envía nada a Telegram.")
@@ -549,7 +309,7 @@ async def principal(args, cfg, activas, red, progreso, token, chat_id):
 
 def correr(args, timeout=None):
     """Ejecuta el reporte. Devuelve el código de salida: 0 = ok; 1 = falló (y se avisó a Telegram)."""
-    cfg, activas = configurar_capas(args.capas, os.getenv("SMC_CAPAS", ""))
+    cfg = smc.CONFIG
     red = perfil_de_red(cfg, args)
     token = os.getenv("TELEGRAM_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
@@ -557,7 +317,7 @@ def correr(args, timeout=None):
     limite = timeout if timeout is not None else red["TIMEOUT_GLOBAL_S"] - red["MARGEN_TIMEOUT_S"]
     try:
         asyncio.run(asyncio.wait_for(
-            principal(args, cfg, activas, red, progreso, token, chat_id), timeout=limite))
+            principal(args, cfg, red, progreso, token, chat_id), timeout=limite))
         return 0
     except ErrorReporte as e:
         motivo = str(e)
@@ -582,8 +342,7 @@ if __name__ == "__main__":
     _red = perfil_de_red(smc.CONFIG, argumentos)
 
     def _matar_por_cuelgue():
-        # Último recurso: si el bucle de eventos queda bloqueado (p. ej. un cierre de websocket que no
-        # responde a la cancelación), ni wait_for ni asyncio.run terminan. Esto garantiza el fin del proceso.
+        # Último recurso: si el bucle de eventos queda bloqueado, ni wait_for ni asyncio.run terminan.
         if not _AVISADO.is_set():
             notificar_error(f"el proceso no terminó en {_red['TIMEOUT_GLOBAL_S']}s (watchdog)",
                             os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), argumentos.dry_run,
