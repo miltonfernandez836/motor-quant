@@ -83,8 +83,8 @@ def test_hasta_lo_posterior_no_cambia_nada_del_visor(m15):
     for datos in (m15, roto):
         dfs, _ = visor.preparar(datos, hasta)
         res, elementos = visor.analizar(dfs)
-        fig = visor.figura(dfs, res, elementos, "t", len(dfs["M15"]), interactivo=True)
-        salidas.append((fig.to_json(), dfs["M15"].to_json()))
+        fig = visor.figura(dfs, res, elementos, "t", len(dfs["M15"]))
+        salidas.append((fig.to_json(), visor.datos_visor(dfs, res, elementos, "t")))
     assert salidas[0] == salidas[1]
 
 
@@ -113,8 +113,8 @@ def test_el_visor_con_hasta_solo_entrega_al_nucleo_velas_hasta_t(entorno):
         assert d.index[-1] + visor.DURACION[tf] <= hasta, tf
     pagina = (carpeta / "visor_BOOM500.html").read_text(encoding="utf-8")
     assert f"hasta {hasta:%Y-%m-%d %H:%M} UTC" in pagina and 'id="zonas"' not in pagina
-    for control in ("Velas visibles", 'data-n="100"', 'data-n="800"', "Todas", "Ajustar Y", "Zoom: ambos",
-                    "Reiniciar vista", "plotly_doubleclick"):
+    for control in ("Velas visibles", 'data-n="100"', 'data-n="800"', "Todas", "Ajustar precio",
+                    "Reiniciar vista", "Autoescala vertical"):
         assert control in pagina, control
 
 
@@ -319,19 +319,22 @@ def test_hover_de_zona_lleva_pos_y_prof_y_la_pagina_no_tiene_tabla(mundo):
     assert hover and any("pos. " in x for x in hover)
     for n, z in visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]:
         assert ("prof. " in visor.detalle(z)) == (z["prof_pct"] is not None)
-    pagina = visor.pagina(visor.figura(*mundo[:3], "t", len(mundo[0]["M15"]), interactivo=True), "t", mundo[0])
+    pagina = visor.pagina(visor.datos_visor(*mundo[:3], "t"))
     assert "<table" not in pagina and "filas_panel" not in dir(visor)
 
 
-def test_figura_interactiva_a_ventana_completa_con_leyenda_horizontal_y_400_velas(mundo):
-    dfs = mundo[0]
-    fig = _figura(mundo, interactivo=True)
-    assert fig.layout.height is None and fig.layout.autosize and fig.layout.legend.orientation == "h"
-    assert fig.layout.dragmode == "pan"
-    assert fig.layout.xaxis.range[0] == dfs["M15"].index[-400].strftime(visor.FMT)
-    assert len(fig.data[0].x) == len(dfs["M15"])
-    pagina = visor.pagina(fig, "t", dfs)
-    assert "height:100vh" in pagina and "innerWidth >= 900" in pagina and '"responsive": true' in pagina
+def test_pagina_con_lightweight_charts_embebido_y_json_de_capas(mundo):
+    datos = visor.datos_visor(*mundo[:3], "t")
+    assert len(datos["velas"]) == len(mundo[0]["M15"]) == 5000 and datos["velas_iniciales"] == 400
+    por_nombre = {c["nombre"]: c for c in datos["capas"]}
+    registro = {c.nombre: c for c in visor.REGISTRO}
+    assert set(por_nombre) <= set(registro) and "Zonas vivas M15" in por_nombre
+    assert all(c["por_defecto"] == registro[n].por_defecto for n, c in por_nombre.items())
+    pagina = visor.pagina(datos)
+    assert "TradingView Lightweight Charts" in pagina and "<script src" not in pagina and "<link" not in pagina
+    for control in ("Velas visibles", 'data-n="100"', 'data-n="800"', "Todas", "Ajustar precio", "Reiniciar vista",
+                    "Autoescala vertical", "innerWidth >= 900"):
+        assert control in pagina, control
 
 
 def test_sin_tp_ni_ifc_en_el_grafico(mundo):

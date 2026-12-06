@@ -10,8 +10,8 @@ Por defecto descarga las velas que falten hasta la última cerrada y las guarda 
 --actualizar). Si la descarga falla, avisa y usa lo que haya guardado.
 
 Toma las últimas 5000 velas M15 (H1/H4/D1 derivadas: 1250/312/52), corre el núcleo
-y genera laboratorio/visor/visor_{simbolo}.html (interactivo, con una capa por indicador y la tabla de datos
-debajo) y, con --png, la imagen de las últimas 800 velas con las capas en su estado por defecto.
+y genera laboratorio/visor/visor_{simbolo}.html (TradingView Lightweight Charts embebido, con un
+grupo del panel de capas por indicador, sin CDN) y, con --png, la imagen de las últimas 800 velas con las capas en su estado por defecto.
 
 Solo dibuja: las reglas viven en smc_nucleo.py. No modifica CONFIG compartido ni el Lite.
 Con --hasta el núcleo solo recibe velas cerradas hasta ese instante (UTC).
@@ -566,7 +566,7 @@ REGISTRO = (                                                                    
 
 
 # =====================================================================
-# Figura, página y salida
+# Figura (solo PNG), datos y página, salida
 # =====================================================================
 def titulo(simbolo, dfs, res, t_fin):
     sesgo = lambda tf: res[tf]["sesgo"].replace("rango", "lateral")
@@ -575,10 +575,8 @@ def titulo(simbolo, dfs, res, t_fin):
             f"H1 {sesgo('H1')} · H4 {sesgo('H4')}")
 
 
-def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0, interactivo=False):
-    """Gráfico de las últimas n_velas. agrupar > 0 junta pastillas a esa distancia en velas (imagen fija).
-    interactivo=True (página HTML): sin alto fijo ni título (van en la página), leyenda horizontal arriba y rango
-    inicial de las últimas VELAS_INICIALES velas."""
+def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
+    """Gráfico de las últimas n_velas. agrupar > 0 junta pastillas a esa distancia en velas (imagen fija)."""
     v = Vista(dfs, res, elementos, n_velas, max_capa, agrupar)
     df = v.df.iloc[v.i0:]
     fig = go.Figure(go.Candlestick(
@@ -596,17 +594,6 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0, in
         for trazo in lapiz.trazos:
             trazo.update(legendgroup=capa.nombre, showlegend=False, visible=visible)
             fig.add_trace(trazo)
-    if interactivo:
-        j0 = max(0, v.n - CONFIG_VISOR["VELAS_INICIALES"])
-        ini = v.df.iloc[j0:]
-        pad = (ini["high"].max() - ini["low"].min()) * 0.05
-        fig.update_layout(
-            template="plotly_dark", autosize=True, height=None, width=None, xaxis_rangeslider_visible=False,
-            margin=dict(l=55, r=20, t=8, b=30), hovermode="closest", dragmode="pan",
-            legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="bottom", groupclick="togglegroup"),
-            xaxis=dict(range=[v.x[j0], v.x_der]),
-            yaxis=dict(range=[float(ini["low"].min() - pad), float(ini["high"].max() + pad)]))
-        return fig
     fig.update_layout(
         title=texto_titulo, template="plotly_dark", height=CONFIG_VISOR["ALTO"], xaxis_rangeslider_visible=False,
         margin=dict(l=55, r=20, t=60, b=95), hovermode="closest",
@@ -615,6 +602,33 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0, in
     fig.add_annotation(xref="paper", yref="paper", x=0, y=0, yshift=-45, xanchor="left", yanchor="top",
                        showarrow=False, align="left", text=LEYENDA_REGLAS, font=dict(size=11, color="#e0e0e0"))
     return fig
+
+
+RUTA_LIBRERIA = os.path.join(LAB, "vendor", "lightweight-charts.standalone.production.js")
+
+
+def datos_visor(dfs, res, elementos, texto_titulo, max_capa=4):
+    """JSON de datos que consume la página (TradingView Lightweight Charts): velas, capas y su estado.
+    Las capas salen del REGISTRO tal cual (nombre, color, estado por defecto, conteo); el dibujo de cada una
+    en el gráfico nuevo se migra en la Fase B."""
+    df = dfs["M15"]
+    v = Vista(dfs, res, elementos, len(df), max_capa, 0)
+    capas = []
+    for capa in REGISTRO:
+        cuantos = capa.dibujar(v, Lapiz())
+        if cuantos is None:                       # indicador sin implementar: la capa no aparece
+            continue
+        capas.append({"nombre": capa.nombre, "color": capa.color, "por_defecto": bool(capa.por_defecto),
+                      "cuantos": int(cuantos)})
+    return {
+        "titulo": texto_titulo,
+        "velas": [[int(t.timestamp()), round(float(o), 6), round(float(h), 6), round(float(l), 6), round(float(c), 6)]
+                  for t, o, h, l, c in zip(df.index, df["open"], df["high"], df["low"], df["close"])],
+        "vela_s": int(VELA.total_seconds()),
+        "velas_iniciales": CONFIG_VISOR["VELAS_INICIALES"],
+        "capas": capas,
+        "reglas": LEYENDA_REGLAS,
+    }
 
 
 PAGINA = """<!doctype html>
@@ -630,84 +644,140 @@ PAGINA = """<!doctype html>
  #barra button{background:#2a2a2a;color:#e0e0e0;border:1px solid #444;border-radius:3px;padding:2px 8px;
                font-size:.78rem;cursor:pointer}
  #barra button:hover{background:#3a3a3a} #barra button.act{background:#37506b;border-color:#5b86b0}
- #reglas{display:none;padding:2px 8px;font-size:.75rem;color:#bbb;background:#161616}
- #grafico{flex:1 1 auto;min-height:0;width:100%}
- #grafico .plotly-graph-div{height:100%!important;width:100%!important}
+ #barra label{cursor:pointer;display:flex;align-items:center;gap:3px}
+ #cuerpo{position:relative;flex:1 1 auto;min-height:0;width:100%}
+ #grafico{position:absolute;inset:0}
+ #capas{position:absolute;top:6px;left:8px;z-index:5;max-width:min(320px,calc(100% - 90px));max-height:calc(100% - 40px);
+        overflow:auto;background:rgba(20,20,20,.92);border:1px solid #444;border-radius:4px;padding:4px 8px;
+        font-size:.78rem;display:none}
+ #capas.abierto{display:block}
+ #capas .capa{display:flex;align-items:center;gap:5px;padding:1px 0;cursor:pointer;user-select:none;white-space:nowrap}
+ #capas .tira{width:12px;height:3px;border-radius:1px;flex:none}
+ #capas .ayuda{color:#888;font-size:.7rem;margin-top:3px;white-space:normal}
+ #capas .reglas{color:#bbb;font-size:.72rem;margin-top:5px;border-top:1px solid #333;padding-top:3px;white-space:normal}
 </style></head><body>
 <div id="barra">
  <span class="tit">__TITULO__</span>
  <span class="grupo">Velas visibles:
   <button data-n="100">100</button><button data-n="200">200</button><button data-n="400">400</button>
   <button data-n="800">800</button><button data-n="0">Todas</button></span>
- <span class="grupo"><button id="ajustar">Ajustar Y</button>
-  <button id="zoom" title="Cambia entre zoom en ambos ejes, solo horizontal o solo vertical">Zoom: ambos</button>
+ <span class="grupo"><button id="ajustar">Ajustar precio</button>
   <button id="reiniciar">Reiniciar vista</button>
-  <button id="leyenda">Leyenda: mostrar/ocultar</button></span>
+  <label><input type="checkbox" id="autoescala" checked>Autoescala vertical</label>
+  <button id="btn-capas">Capas</button></span>
 </div>
-<div id="reglas">__REGLAS__</div>
-<div id="grafico">__GRAFICO__</div>
+<div id="cuerpo"><div id="grafico"></div><div id="capas"></div></div>
+<script>__LIBRERIA__</script>
 <script>
-var VELAS = __VELAS__;
-var gd = document.querySelector("#grafico .plotly-graph-div");
-var X0 = gd.layout.xaxis.range.slice(), Y0 = gd.layout.yaxis.range.slice();
-var X_DER = X0[1], ZOOMS = [["ambos", false, false], ["solo horizontal", false, true], ["solo vertical", true, false]], iz = 0;
-function limite(a, b){              // índices [i, j) de las velas con a <= hora <= b
-  var i = 0, j = VELAS.x.length;
-  while (i < j && VELAS.x[i] < a) i++;
-  var k = i; while (k < VELAS.x.length && VELAS.x[k] <= b) k++;
-  return [i, k];
-}
-function rangoY(a, b){
-  var ij = limite(a, b); if (ij[0] >= ij[1]) return null;
+var DATOS = __DATOS__;
+var VELAS = DATOS.velas, N = VELAS.length;
+var estadoCapas = {};                      // nombre -> visible (Fase B dibuja con esto)
+DATOS.capas.forEach(function(c){ estadoCapas[c.nombre] = c.por_defecto; });
+
+var chart = LightweightCharts.createChart(document.getElementById("grafico"), {
+  autoSize: true,
+  layout: {background: {type: "solid", color: "#111111"}, textColor: "#d1d4dc"},
+  grid: {vertLines: {color: "#1e1e1e"}, horzLines: {color: "#1e1e1e"}},
+  crosshair: {mode: LightweightCharts.CrosshairMode.Normal},
+  rightPriceScale: {autoScale: true, borderColor: "#333", scaleMargins: {top: 0.08, bottom: 0.08}},
+  timeScale: {timeVisible: true, secondsVisible: false, borderColor: "#333", rightOffset: 0, barSpacing: 6,
+              shiftVisibleRangeOnNewBar: false},
+  localization: {locale: "es"},
+  handleScroll: {mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false},
+  handleScale: {mouseWheel: true, pinch: true, axisPressedMouseMove: {time: true, price: true},
+                axisDoubleClickReset: {time: true, price: true}}
+});
+var serie = chart.addSeries(LightweightCharts.CandlestickSeries, {
+  upColor: "#26a69a", downColor: "#ef5350", borderUpColor: "#26a69a", borderDownColor: "#ef5350",
+  wickUpColor: "#26a69a", wickDownColor: "#ef5350", priceLineVisible: true
+});
+serie.setData(VELAS.map(function(v){ return {time: v[0], open: v[1], high: v[2], low: v[3], close: v[4]}; }));
+var precio = chart.priceScale("right"), tiempo = chart.timeScale();
+var casilla = document.getElementById("autoescala");
+
+function margenDerecha(n){ return Math.max(14, Math.round((n || DATOS.velas_iniciales) * 0.07)); }
+function rangoPrecio(i0, i1){
+  i0 = Math.max(0, Math.floor(i0)); i1 = Math.min(N - 1, Math.ceil(i1));
   var lo = Infinity, hi = -Infinity;
-  for (var t = ij[0]; t < ij[1]; t++){ if (VELAS.lo[t] < lo) lo = VELAS.lo[t]; if (VELAS.hi[t] > hi) hi = VELAS.hi[t]; }
+  for (var i = i0; i <= i1; i++){ if (VELAS[i][3] < lo) lo = VELAS[i][3]; if (VELAS[i][2] > hi) hi = VELAS[i][2]; }
+  if (!isFinite(lo)) return null;
   var pad = (hi - lo) * 0.05 || 1;
-  return [lo - pad, hi + pad];
+  return {from: lo - pad, to: hi + pad};
 }
-function ajustarY(){
-  var r = gd._fullLayout.xaxis.range, y = rangoY(String(r[0]), String(r[1]));
-  if (y) Plotly.relayout(gd, {"yaxis.range": y, "yaxis.autorange": false});
+function ajustarPrecio(){
+  if (casilla.checked){ precio.setAutoScale(true); return; }
+  var r = tiempo.getVisibleLogicalRange(); if (!r) return;
+  var y = rangoPrecio(r.from, r.to); if (y) precio.setVisibleRange(y);
 }
 function ultimas(n){
-  var xa = n === 0 ? VELAS.x[0] : VELAS.x[Math.max(0, VELAS.x.length - n)];
-  var y = rangoY(xa, X_DER);
-  Plotly.relayout(gd, {"xaxis.range": [xa, X_DER], "yaxis.range": y, "xaxis.autorange": false, "yaxis.autorange": false});
+  var desde = n === 0 ? 0 : Math.max(0, N - n), vis = N - desde;
+  tiempo.setVisibleLogicalRange({from: desde - 0.5, to: N - 1 + margenDerecha(vis)});
+  if (casilla.checked) precio.setAutoScale(true);
+  else { var y = rangoPrecio(desde, N - 1); if (y) precio.setVisibleRange(y); }
 }
-function reiniciar(){
-  Plotly.relayout(gd, {"xaxis.range": X0, "yaxis.range": Y0, "xaxis.autorange": false, "yaxis.autorange": false});
-}
+function reiniciar(){ ultimas(DATOS.velas_iniciales); }
+
 document.querySelectorAll("button[data-n]").forEach(function(b){
   b.addEventListener("click", function(){ ultimas(Number(b.dataset.n)); });
 });
-document.getElementById("ajustar").addEventListener("click", ajustarY);
+document.getElementById("ajustar").addEventListener("click", ajustarPrecio);
 document.getElementById("reiniciar").addEventListener("click", reiniciar);
-document.getElementById("zoom").addEventListener("click", function(){
-  iz = (iz + 1) % ZOOMS.length;
-  this.textContent = "Zoom: " + ZOOMS[iz][0];
-  Plotly.relayout(gd, {"xaxis.fixedrange": ZOOMS[iz][1], "yaxis.fixedrange": ZOOMS[iz][2]});
+casilla.addEventListener("change", function(){
+  if (casilla.checked) precio.setAutoScale(true); else ajustarPrecio();
 });
-var leyendaVisible = window.innerWidth >= 900;
-function aplicarLeyenda(){
-  document.getElementById("reglas").style.display = leyendaVisible ? "block" : "none";
-  Plotly.relayout(gd, {showlegend: leyendaVisible});
+// Arrastrar o hacer doble clic en el eje de precio cambia el autoescalado: la casilla lo refleja
+function sincronizarCasilla(){ casilla.checked = !!precio.options().autoScale; }
+["mouseup", "touchend", "dblclick", "wheel"].forEach(function(e){
+  document.getElementById("grafico").addEventListener(e, function(){ setTimeout(sincronizarCasilla, 0); });
+});
+
+// ---- Panel de capas (plegable; plegado por defecto en ventanas < 900 px) ----
+var panel = document.getElementById("capas"), btnCapas = document.getElementById("btn-capas");
+var filas = {};
+function alCambiarCapa(nombre, visible){ /* Fase B: mostrar u ocultar el dibujo de la capa */ }
+function pintarCapas(){
+  DATOS.capas.forEach(function(c){ filas[c.nombre].querySelector("input").checked = estadoCapas[c.nombre]; });
 }
-document.getElementById("leyenda").addEventListener("click", function(){ leyendaVisible = !leyendaVisible; aplicarLeyenda(); });
-gd.on("plotly_doubleclick", reiniciar);
-aplicarLeyenda();
+function fijarCapa(nombre, visible){
+  if (estadoCapas[nombre] === visible) return;
+  estadoCapas[nombre] = visible; alCambiarCapa(nombre, visible);
+}
+DATOS.capas.forEach(function(c){
+  var f = document.createElement("label"); f.className = "capa";
+  f.innerHTML = '<input type="checkbox"><span class="tira" style="background:' + c.color + '"></span><span></span>';
+  f.querySelector("span:last-child").textContent = c.nombre + " (" + c.cuantos + ")";
+  f.querySelector("input").addEventListener("change", function(e){ fijarCapa(c.nombre, e.target.checked); });
+  f.addEventListener("dblclick", function(e){                 // doble clic = aislar; otra vez = estado por defecto
+    e.preventDefault();
+    var solo = DATOS.capas.every(function(o){ return estadoCapas[o.nombre] === (o.nombre === c.nombre); });
+    DATOS.capas.forEach(function(o){ fijarCapa(o.nombre, solo ? o.por_defecto : o.nombre === c.nombre); });
+    pintarCapas();
+  });
+  filas[c.nombre] = f; panel.appendChild(f);
+});
+var ayuda = document.createElement("div"); ayuda.className = "ayuda";
+ayuda.textContent = "Doble clic en una capa = aislarla (otra vez, estado por defecto)."; panel.appendChild(ayuda);
+var reglas = document.createElement("div"); reglas.className = "reglas"; reglas.innerHTML = DATOS.reglas; panel.appendChild(reglas);
+pintarCapas();
+function alternarPanel(abrir){
+  panel.classList.toggle("abierto", abrir); btnCapas.classList.toggle("act", abrir);
+}
+btnCapas.addEventListener("click", function(){ alternarPanel(!panel.classList.contains("abierto")); });
+alternarPanel(window.innerWidth >= 900);
+
+reiniciar();
 </script>
 </body></html>
 """
 
 
-def pagina(fig, texto_titulo, dfs):
-    """Página a ventana completa: barra de controles (HTML + JS sobre Plotly.relayout) y el gráfico."""
-    df = dfs["M15"]
-    velas = {"x": list(df.index.strftime(FMT)), "lo": [float(x) for x in df["low"]], "hi": [float(x) for x in df["high"]]}
-    grafico = fig.to_html(full_html=False, include_plotlyjs=True, default_width="100%", default_height="100%",
-                          config={"scrollZoom": True, "responsive": True, "doubleClick": False,
-                                  "displaylogo": False})
-    return (PAGINA.replace("__TITULO__", html.escape(texto_titulo)).replace("__REGLAS__", html.escape(LEYENDA_REGLAS))
-            .replace("__VELAS__", json.dumps(velas)).replace("__GRAFICO__", grafico))
+def pagina(datos):
+    """Página única y autocontenida: la librería va inline (sin CDN) y los datos como JSON."""
+    with open(RUTA_LIBRERIA, encoding="utf-8") as f:
+        libreria = f.read()
+    cargado = json.dumps(datos, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return (PAGINA.replace("__TITULO__", html.escape(datos["titulo"]))
+            .replace("__DATOS__", cargado).replace("__LIBRERIA__", libreria))
 
 
 def leer_argumentos(argv=None):
@@ -755,10 +825,10 @@ def principal(argv=None):
     res, elementos = analizar(dfs)
     texto = titulo(args.simbolo, dfs, res, t_fin)
     os.makedirs(DIR_VISOR, exist_ok=True)
-    fig = figura(dfs, res, elementos, texto, len(dfs["M15"]), args.max_capa, interactivo=True)
+    datos = datos_visor(dfs, res, elementos, texto, args.max_capa)
     ruta_html = os.path.join(DIR_VISOR, f"visor_{args.simbolo}.html")
     with open(ruta_html, "w", encoding="utf-8") as f:
-        f.write(pagina(fig, texto, dfs))
+        f.write(pagina(datos))
     estados = [z["estado"] for z in res["M15"]["zonas"]]
     print(f"   {texto}\n   zonas M15: " + " · ".join(f"{e} {estados.count(e)}" for e in sorted(set(estados))))
     print(f"✅ HTML: {ruta_html}")
