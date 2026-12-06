@@ -298,3 +298,61 @@ def test_trendline_resistencia_espejo_con_maximos_descendentes():
 
 def test_trendline_anti_futuro():
     _anti_futuro("trendline_liquidez")
+
+
+# ---------------------------------------------------------------------------
+# #35e Figuras (paso 1)
+# ---------------------------------------------------------------------------
+DOBLE_TECHO = [100, 110, 105, 100, 97, 95, 97, 100, 104, 107, 109, 110.2, 105, 100, 90]      # picos 110.5 / 110.7
+HCH = [100, 108, 104, 100, 104, 112, 120, 112, 104, 100.5, 104, 106, 108.2, 104, 95, 90]
+
+
+def _fig(cierres, figura=None):
+    els = calcular(zigzag(cierres), "figuras")
+    return [e for e in els if figura is None or e["figura"] == figura]
+
+
+def test_doble_techo_dos_picos_iguales_con_valle_y_se_completa_al_romper_el_cuello():
+    f = _fig(DOBLE_TECHO, "doble_techo")
+    assert len(f) == 1
+    e = f[0]
+    assert e["pivotes"] == [(1, 110.5), (11, 110.7)] and e["dir"] == -1
+    assert e["cuello"] == [(5, 94.5)]                                    # el valle entre ambos picos
+    assert e["conocido_en"] == 12 and e["eventos"] == [(14, "completa")] and e["idx_fin"] == 14
+
+
+def test_doble_techo_exige_10_velas_picos_a_la_par_y_valle_de_1_atr():
+    corto = [100, 110, 100, 95, 97, 103, 108, 110.2, 105, 100, 90]       # solo 6 velas entre picos
+    assert _fig(corto, "doble_techo") == []
+    desiguales = list(DOBLE_TECHO); desiguales[11] = 112                  # el 2.º pico queda 1.5 por encima (> 0.2 ATR)
+    assert _fig(desiguales, "doble_techo") == []
+    sin_valle = [100, 110, 109.5, 109, 108.8, 108.9, 109.2, 109.4, 109.6, 109.8, 109.9, 110.2, 105, 100, 90]
+    assert _fig(sin_valle, "doble_techo") == []                           # el valle no baja 1 ATR
+
+
+def test_doble_suelo_es_el_espejo_y_su_cuello_se_rompe_hacia_arriba():
+    esp = smc_espejo([(c, c + 0.5, c - 0.5, c) for c in DOBLE_TECHO])
+    f = [e for e in calcular(esp, "figuras") if e["figura"] == "doble_suelo"]
+    assert len(f) == 1 and f[0]["dir"] == 1 and f[0]["eventos"] == [(14, "completa")]
+
+
+def test_hombro_cabeza_hombro_con_cuello_inclinado_y_su_inverso():
+    f = _fig(HCH, "hch")
+    assert len(f) == 1
+    e = f[0]
+    assert [i for i, _ in e["pivotes"]] == [1, 6, 12] and e["dir"] == -1
+    assert e["cuello"] == [(3, 99.5), (9, 100.0)] and e["conocido_en"] == 13
+    assert e["eventos"] == [(14, "completa")]
+    inv = [x for x in calcular(smc_espejo([(c, c + 0.5, c - 0.5, c) for c in HCH]), "figuras") if x["figura"] == "hch_inverso"]
+    assert len(inv) == 1 and inv[0]["dir"] == 1 and inv[0]["eventos"] == [(14, "completa")]
+
+
+def test_hch_exige_cabeza_mayor_y_hombros_parecidos():
+    plana = list(HCH); plana[6] = 109                                     # la cabeza no supera a los hombros
+    assert _fig(plana, "hch") == []
+    torcida = list(HCH); torcida[12] = 115                                # hombros muy distintos
+    assert _fig(torcida, "hch") == []
+
+
+def test_figuras_anti_futuro():
+    _anti_futuro("figuras")

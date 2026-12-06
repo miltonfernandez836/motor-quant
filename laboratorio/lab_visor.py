@@ -1205,6 +1205,39 @@ def capa_trendline_lw(v, p):
     return len(v.f3["trendline_liquidez"])
 
 
+NOMBRE_FIGURA = {"doble_techo": "Doble techo", "doble_suelo": "Doble suelo", "hch": "Hombro-cabeza-hombro",
+                 "hch_inverso": "HCH inverso"}
+
+
+def capa_figuras_lw(v, p):
+    """#35e (paso 1): contorno fino que une los pivotes de la figura, su cuello (horizontal o inclinado) hasta que un
+    cierre lo rompe (o la última vela), el nombre de la figura y la marca «completa» al romper el cuello."""
+    if "figuras" not in v.f3:
+        return None
+    color = "#dce775"
+    for e in v.f3["figuras"]:
+        nombre = NOMBRE_FIGURA[e["figura"]]
+        pts = e["pivotes"]
+        for (i0, y0), (i1, y1) in zip(pts, pts[1:]):
+            p.linea(i0, i1, y0, y1, color=color, ancho=0.9, tip=p.tip(f"{nombre} · pivotes mayores (n=4)"))
+        fin = e["idx_fin"] if e["idx_fin"] is not None else v.n - 1
+        (ia, ya) = e["cuello"][0]
+        if len(e["cuello"]) == 1:
+            yfin = ya
+        else:
+            (ib, yb) = e["cuello"][1]
+            yfin = ya + (yb - ya) / (ib - ia) * (fin - ia)
+        p.linea(ia, fin, ya, yfin, color=color, ancho=0.9, dash=[3, 3],
+                tip=p.tip(f"Cuello de {nombre.lower()} · {'completa' if e['idx_fin'] is not None else 'sin romper'}"))
+        cima = max(pts, key=lambda q: q[1] if e["dir"] == -1 else -q[1])
+        p.texto(cima[0], cima[1], nombre, color, "t" if e["dir"] == -1 else "b", 10, min_sp=MIN_SP["textos"])
+        if e["idx_fin"] is not None:
+            p.marcador(e["idx_fin"], yfin, "cuadrado", color, 5, "completa", "b" if e["dir"] == -1 else "t",
+                       p.tip(f"{nombre} completa: un cierre rompió el cuello (vela {e['idx_fin']})"),
+                       min_sp=MIN_SP["estructura"])
+    return len(v.f3["figuras"])
+
+
 def _capa_futura_lw(clave, color):
     """Indicador aún sin implementar: se dibuja cuando calcular_capas devuelva su clave (series 'serie' o
     elementos con 'bajo', 'alto' y 'idx_ini' o 'idx'). Mientras tanto la capa sale en el panel como pendiente."""
@@ -1267,7 +1300,7 @@ REGISTRO_LW = (
     CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", capa_wick_poi_lw, "wick_poi"),
     CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", capa_fvg_invertido_lw, "fvg_breaker"),
     CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", capa_ruptura_falsa_lw, "modelos_trampa"),
-    CapaLW("35e", "Figuras", "Fase 3", False, "#dce775", _capa_futura_lw("figuras", "#dce775"), "figuras"),
+    CapaLW("35e", "Figuras", "Fase 3", False, "#dce775", capa_figuras_lw, "figuras"),
     CapaLW("35f", "EMAs 7 / 50 / 200", "Fase 3", False, "#ffee58", capa_emas_lw, "emas"),
 )
 

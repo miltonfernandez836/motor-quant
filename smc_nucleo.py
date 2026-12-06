@@ -927,7 +927,7 @@ def capa_smt(res, precio):
 # calcular_capas devuelve {clave: {tf: [elementos]}}. Todo elemento lleva 'conocido_en' (índice de vela de su
 # temporalidad en que se conoce) y, si evoluciona, 'eventos' = [(idx, nombre)]: nada en t usa velas > t.
 # =====================================================================
-FASE3_IMPLEMENTADAS = {"emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez"}      # las demás claves se irán añadiendo, una por commit
+FASE3_IMPLEMENTADAS = {"emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez", "figuras"}      # las demás claves se irán añadiendo, una por commit
 FASE3_CLAVES = ("emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez", "figuras")
 
 
@@ -1168,6 +1168,67 @@ def capa_trendline(df, r, cfg, tf):
         ln["p1"] = float(ln["p0"] + ln["pendiente"] * (ln["i1"] - ln["i0"]))
         del ln["ultimo"], ln["fuera"]
     return lineas
+
+
+def capa_figuras(df, r, cfg, tf):
+    """#35e Figuras, paso 1 (solo pivotes mayores n=4 consecutivos del mismo lado; ATR en la vela de confirmación
+    del último pivote):
+      doble techo / suelo: 2 pivotes a <= DT_TOL_ATR, con >= DT_SEP_VELAS velas entre ellos y un valle (pico) de
+        >= DT_VALLE_ATR entre ambos; cuello = ese valle.
+      hombro-cabeza-hombro (y su inverso): 3 pivotes donde el central supera a los hombros en >= HCH_CABEZA_ATR y los
+        hombros difieren <= HCH_HOMBROS_ATR; cuello = recta por el valle (pico) de cada tramo.
+    La figura queda «completa» cuando un cierre rompe el cuello (evento «completa»). Elemento: {"figura":
+    "doble_techo"|"doble_suelo"|"hch"|"hch_inverso", "dir": −1|+1, "pivotes": [(idx, precio)], "cuello":
+    [(idx, precio)] (1 punto = horizontal, 2 = recta), "conocido_en", "eventos": [(t, "completa")], "idx_fin"}."""
+    h, l, c = (df[k].to_numpy(float) for k in ("high", "low", "close"))
+    atr = r["atr"]
+    N = len(c)
+    out = []
+
+    def rompe(cuello, techo, desde):
+        """Primera vela >= desde cuyo cierre rompe el cuello (techo: cierra bajo él; suelo: sobre él)."""
+        xs = np.arange(N)
+        if len(cuello) == 1:
+            y = np.full(N, cuello[0][1])
+        else:
+            (i1, p1), (i2, p2) = cuello
+            y = p1 + (p2 - p1) / (i2 - i1) * (xs - i1)
+        return _primero((c < y) if techo else (c > y), desde)
+
+    for lado in ("alto", "bajo"):
+        techo = lado == "alto"
+        pv = [x for x in r["pivotes"] if x["tipo"] == lado]
+        interior = (lambda a, b: (int(a + 1 + np.argmin(l[a + 1:b])), float(l[a + 1:b].min()))) if techo else                    (lambda a, b: (int(a + 1 + np.argmax(h[a + 1:b])), float(h[a + 1:b].max())))
+        for a, b in zip(pv, pv[1:]):                                         # doble techo / suelo
+            t = b["conocido_en"]
+            if (b["idx"] - a["idx"] < cfg["DT_SEP_VELAS"] or abs(a["precio"] - b["precio"]) > cfg["DT_TOL_ATR"] * atr[t]
+                    or b["idx"] - a["idx"] < 2):
+                continue
+            iv, valle = interior(a["idx"], b["idx"])
+            altura = (min(a["precio"], b["precio"]) - valle) if techo else (valle - max(a["precio"], b["precio"]))
+            if altura < cfg["DT_VALLE_ATR"] * atr[t]:
+                continue
+            cuello = [(iv, valle)]
+            fin = rompe(cuello, techo, t + 1)
+            out.append({"figura": "doble_techo" if techo else "doble_suelo", "dir": -1 if techo else 1,
+                        "pivotes": [(a["idx"], a["precio"]), (b["idx"], b["precio"])], "cuello": cuello,
+                        "conocido_en": t, "eventos": [(fin, "completa")] if fin is not None else [], "idx_fin": fin})
+        for i_, d_, e_ in zip(pv, pv[1:], pv[2:]):                           # hombro-cabeza-hombro
+            t = e_["conocido_en"]
+            hombros = (i_["precio"], e_["precio"])
+            sobre = (d_["precio"] - max(hombros)) if techo else (min(hombros) - d_["precio"])
+            if sobre < cfg["HCH_CABEZA_ATR"] * atr[t] or abs(i_["precio"] - e_["precio"]) > cfg["HCH_HOMBROS_ATR"] * atr[t]:
+                continue
+            if d_["idx"] - i_["idx"] < 2 or e_["idx"] - d_["idx"] < 2:
+                continue
+            cuello = [interior(i_["idx"], d_["idx"]), interior(d_["idx"], e_["idx"])]
+            if cuello[0][0] == cuello[1][0]:
+                continue
+            fin = rompe(cuello, techo, t + 1)
+            out.append({"figura": "hch" if techo else "hch_inverso", "dir": -1 if techo else 1,
+                        "pivotes": [(x["idx"], x["precio"]) for x in (i_, d_, e_)], "cuello": cuello,
+                        "conocido_en": t, "eventos": [(fin, "completa")] if fin is not None else [], "idx_fin": fin})
+    return sorted(out, key=lambda x: (x["conocido_en"], x["figura"]))
 
 
 def _fase3(clave, res, dfs, cfg):

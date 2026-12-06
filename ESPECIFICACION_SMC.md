@@ -245,6 +245,7 @@ Se empieza con un solo modelo: **ruptura falsa**. Una vela cierra con el cuerpo 
 - **Paso 1** (solo pivotes, sin líneas): *doble techo/suelo* = 2 pivotes mayores (n=4) a ≤ 0.2 ATR, con ≥ 10 velas entre ellos y un valle de ≥ 1 ATR. *Hombro-cabeza-hombro* = 3 pivotes donde el central supera a los hombros en ≥ 0.5 ATR y los hombros difieren ≤ 0.3 ATR. La figura queda "completa" cuando un cierre rompe la línea de cuello. **[calibrar]**.
 - **Paso 2** (con dos líneas): triángulos, cuñas, canales y banderas. Se definen después de ver el paso 1.
 - Dibujo: contorno fino con el nombre de la figura y marca "completa" al romper el cuello.
+- **Implementación (paso 1):** `smc_nucleo.capa_figuras`, en M15, H1 y H4, con pivotes mayores **consecutivos** del mismo lado (ATR en la vela de confirmación del último pivote). Doble techo/suelo: `DT_TOL_ATR` 0.2, `DT_SEP_VELAS` 10, `DT_VALLE_ATR` 1.0; cuello horizontal en el valle (pico) intermedio. HCH y su inverso: `HCH_CABEZA_ATR` 0.5, `HCH_HOMBROS_ATR` 0.3; cuello inclinado por el valle (pico) de cada tramo. Elemento `{figura, dir, pivotes, cuello, conocido_en, eventos: [(t, "completa")], idx_fin}`; «completa» = primer cierre más allá del cuello tras confirmarse el último pivote.
 
 #### 35f. EMAs (7, 50 y 200)
 - EMA 7 **amarilla**, EMA 50 **azul**, EMA 200 **roja**, sobre cierres de M15.

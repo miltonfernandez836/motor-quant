@@ -317,7 +317,7 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
 
 POR_DEFECTO_LW = {"12", "13", "21"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
-FASE3_HECHAS = {"35f", "35b", "35c", "35d", "35"}        # las que ya calcula el núcleo; el resto sale «pendiente»
+FASE3_HECHAS = set(FASE3_LW)        # las que ya calcula el núcleo; el resto sale «pendiente»
 NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b",
               "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
@@ -830,3 +830,15 @@ def test_35_trendline_dibuja_lineas_inclinadas_con_marca_de_barrido(mundo, compl
         assert all(it["dash"] and it["i1"] is not None and it["i0"] < it["i1"] for it in lineas)
         marcas = [it for it in capa["items"] if it["k"] == "m"]
         assert all(it["txt"] == "barrido" for it in marcas)
+
+
+def test_35e_figuras_dibuja_contorno_cuello_nombre_y_marca_completa(completo):
+    for tf in ("M15", "H1", "H4"):
+        capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["35e"]
+        assert not capa["pendiente"] and not capa["solo_m15"] and not capa["por_defecto"]
+        nombres = {it["txt"] for it in capa["items"] if it["k"] == "t"}
+        assert nombres <= {"Doble techo", "Doble suelo", "Hombro-cabeza-hombro", "HCH inverso"}
+        assert (capa["cuantos"] > 0) or tf != "M15"
+        cuellos = [it for it in capa["items"] if it["k"] == "l" and it["dash"]]
+        assert len(cuellos) == capa["cuantos"]
+        assert all(it["txt"] == "completa" for it in capa["items"] if it["k"] == "m")
