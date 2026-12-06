@@ -315,9 +315,9 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
     assert [max(c.x) for c in cajas] == [m15["index"][t["idx_fin"]].strftime(visor.FMT) for t in cerrados]
 
 
-POR_DEFECTO_LW = {"8", "9", "12", "13", "16", "17", "18", "19"}
+POR_DEFECTO_LW = {"8", "9", "12", "13"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
-NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b", "16", "17", "18", "19",
+NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b",
               "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
 
@@ -396,17 +396,40 @@ def test_zona_con_relleno_por_estado_etiqueta_tooltip_con_pos_y_flecha(mundo, da
     assert all(it["dash"] for it in _capa_lw(datos, "13")["items"] if it["k"] == "r")
 
 
-def test_las_pastillas_de_cada_regla_estan_en_su_vela_exacta(mundo, datos):
-    v = visor.Vista(*mundo[:3], len(mundo[0]["M15"]), 4, 0)
-    por_regla = {}
-    for i, y, lado, texto, _ in visor.pastillas(v):
-        por_regla.setdefault(texto.split("·")[1], []).append((i, round(y, 6)))
-    for num, regla in (("16", "R1"), ("17", "R2"), ("18", "R3"), ("19", "R4")):
-        capa = _capa_lw(datos, num)
-        marcas = [(it["i"], round(it["y"], 6)) for it in capa["items"] if it["k"] == "m"]
-        assert sorted(set(marcas)) == sorted(set(por_regla.get(regla, []))), regla
-        assert capa["cuantos"] == len(por_regla.get(regla, []))
-    assert any(it["k"] == "l" for it in _capa_lw(datos, "16")["items"])      # línea del pivote barrido
+def test_ya_no_hay_capas_de_reglas_ni_leyenda_en_el_visor(mundo, datos, completo):
+    assert {"16", "17", "18", "19"}.isdisjoint(c["num"] for c in datos["capas"])
+    assert "reglas" not in completo and "Reglas" not in completo["grupos"]
+    assert "Leyenda R1" not in visor.pagina(completo)
+    assert all(k in z for k in ("r1", "r2", "r3", "puntaje") for z in mundo[1]["M15"]["zonas"])   # el núcleo las sigue calculando
+
+
+def test_23_resultado_del_ob_respetado_roto_y_sin_resolver_en_las_tres_temporalidades(mundo, completo):
+    for tf in ("M15", "H1", "H4"):
+        capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["23"]
+        zonas = mundo[1][tf]["zonas"]
+        resp = [z for z in zonas if z["estado"] in ("mitigada", "tocada")]
+        rotas = [z for z in zonas if z["estado"] == "invalidada"]
+        venc = [z for z in zonas if z["estado"] == "vencida"]
+        assert capa["resumen"] == f"respetados {len(resp)} · rotos {len(rotas)}", tf
+        assert not capa["por_defecto"] and capa["nombre"] == "Resultado del OB"
+        cajas = [it for it in capa["items"] if it["k"] == "r"]
+        assert len(cajas) == len(resp) + len(rotas) + len(venc)
+        assert all(it["dash"] and it["relleno"] is None for it in cajas)
+        for it in cajas:
+            assert all(w in it["tip"] for w in ("estado:", "edad:", "primer toque:", "fin:"))
+        marcas = [it["txt"] for it in capa["items"] if it["k"] == "m"]
+        assert marcas.count("✗") == len(rotas)
+        assert marcas.count("✓") == sum(1 for z in resp if z["primer_toque"] is not None)
+        assert sum("rgba(239,83,80" in it["linea"] for it in cajas) == len(rotas)
+        assert sum("rgba(158,158,158" in it["linea"] for it in cajas) == len(venc)
+        for z in rotas:                    # la ✗ está en la vela del cierre que la rompió y la zona termina ahí
+            fin = next(i for i, e in z["historial"] if e == "invalidada")
+            assert any(it["k"] == "m" and it["txt"] == "✗" and it["i"] == fin for it in capa["items"])
+            assert any(it["k"] == "r" and it["i1"] == fin and it["i0"] == z["idx_ob"] for it in cajas)
+        for z in resp:
+            if z["estado"] == "mitigada":
+                fin = next(i for i, e in z["historial"] if e == "mitigada")
+                assert any(it["k"] == "r" and it["i1"] == fin and it["i0"] == z["idx_ob"] for it in cajas)
 
 
 def test_capa_21_trae_el_rsi_en_un_panel_y_la_divergencia_en_precio_y_rsi(mundo, datos):
@@ -467,9 +490,6 @@ def test_el_tr_en_formacion_y_el_tinte_premium_descuento_van_dentro_de_la_capa_9
 
 def test_mitigada_termina_en_su_vela_y_ya_no_hay_capas_9b_ni_10(mundo, datos):
     res = mundo[1]["M15"]
-    mit = [z for z in res["zonas"] if z["estado"] in ("mitigada", "invalidada", "vencida")]   # #23: todas las terminadas
-    cajas = _capa_lw(datos, "23")["items"]
-    assert len(cajas) == len(mit) and all(it["dash"] and it["relleno"] is None and it["i1"] is not None for it in cajas)
     for num in ("2", "3", "4", "5", "6", "7"):
         assert _capa_lw(datos, num)["cuantos"] > 0 or num in ("5",), num
 
@@ -481,7 +501,7 @@ def test_pagina_con_lightweight_charts_embebido_paneles_y_botones(completo):
     assert "TradingView Lightweight Charts" in pagina and "<script src" not in pagina and "<link" not in pagina
     for control in ("Velas visibles", 'data-n="100"', 'data-n="800"', "Todas", "Ajustar precio", "Reiniciar vista",
                     "Autoescala vertical", "innerWidth >= 900", "Ninguna", "Por defecto", "pendiente", "ATR14: ",
-                    "attachPrimitive", "Leyenda R1–R4", 'data-tf="H4"', "Temporalidad:", "acerca el zoom", "solo M15",
+                    "attachPrimitive", 'data-tf="H4"', "Temporalidad:", "acerca el zoom", "solo M15",
                     "tf=(M15|H1|H4)"):
         assert control in pagina, control
 

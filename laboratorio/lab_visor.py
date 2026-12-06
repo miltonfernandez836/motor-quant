@@ -206,6 +206,9 @@ class Vista:
         self.rsi = smc.rsi_media(self.df["close"].to_numpy(float), smc.CONFIG["RSI_VENTANA"])
         self._flechas = {True: 0, False: 0}
 
+    def hora(self, i):
+        return self.df.index[i].strftime("%d %b %H:%M UTC")
+
     def xi(self, i):
         """Hora de la vela i; lo anterior a la ventana visible se dibuja en el borde izquierdo."""
         return self.x[max(i, self.i0)]
@@ -625,7 +628,7 @@ ESCALA_TF = {"M15": 1.0, "H1": 1.2, "H4": 1.5}                    # tamaño de m
 TFS_VISOR = ("M15", "H1", "H4")
 POR_DEFECTO_HTF = {"2", "4", "5", "8", "9", "12", "13"}           # capas encendidas en H1 y H4
 RULE_NOMBRE = {"R1": "barrió liquidez", "R2": "rompió con cuerpo", "R3": "retroceso interno", "R4": "sin mitigar"}
-GRUPOS = ("Base", "Zonas", "Reglas", "Vida", "Contexto", "Liquidez", "Fase 3")
+GRUPOS = ("Base", "Zonas", "Vida", "Contexto", "Liquidez", "Fase 3")
 
 
 class Primitivas:
@@ -635,6 +638,7 @@ class Primitivas:
         self.num = num
         self.escala = escala          # tamaño de marcadores y textos según la temporalidad
         self.items = []
+        self.resumen = None           # texto corto junto al nombre de la capa en el panel (#23)
         self.panel = None             # solo #21: {"serie": RSI, "items": primitivas del panel inferior}
 
     def tip(self, texto):
@@ -941,35 +945,44 @@ def capa_ob_fvg_lw(v, p):
     return cuantos
 
 
-def _capa_regla(clave):
-    def dibujar(v, p):
-        todas = pastillas(v)
-        mias = [e for e in todas if e[3].endswith(f"·{clave}")]
-        if clave == "R1":                                     # línea del pivote barrido a la vela del barrido
-            for n, z in v.vivas:
-                lg = z["r1_lg"]
-                if v.dentro(z) and z["r1"]:
-                    p.linea(lg["idx_nivel"], lg["idx"], lg["nivel"], color="#ffffff", ancho=1.2,
-                            tip=p.tip(f"R1 · zona {n}: barrió liquidez en {lg['nivel']:.1f}"))
-        for g in _agrupar(v, mias):
-            color = TEXTO_REGLA[g["dir"]]
-            zonas = ", ".join(t.split("·")[0] for t in g["textos"])
-            p.marcador(g["i"], g["y"], "cuadrado", color, 6, " ".join(t for t in g["textos"]) if g["lado"] == 0
-                       else "\n".join(g["textos"]), {1: "t", -1: "b", 0: "r"}[g["lado"]],
-                       p.tip(f"{clave} {RULE_NOMBRE[clave]} · zona {zonas}"), borde="#ffffff")
-        return len(mias)
-    return dibujar
-
-
-def capa_terminadas_lw(v, p):
-    """#23: cada zona que ya no está viva (mitigada, invalidada o vencida) del nacimiento a la vela en que terminó,
-    solo con borde punteado. Todas, a lo largo de toda la ventana."""
-    for n, z in v.terminadas:
-        fin = next(i for i, e in z["historial"] if e == z["estado"])
-        rgb = RGB[z["dir"]]
-        p.rect(z["idx_ob"], fin, z["bajo"], z["alto"], linea=f"rgba({rgb},0.8)", ancho=0.8, dash=[2, 3],
-               tip=p.tip(f"{etiqueta(n, z)}<br>{detalle(z)}"))
-    return len(v.terminadas)
+def capa_resultado_lw(v, p):
+    """#23 · Resultado del OB (Extremo y Decisional, toda la ventana). Respetado = mitigada, o tocada sin cierre más
+    allá del borde lejano: borde punteado verde-azulado y ✓ en la vela del primer toque (la zona termina en su
+    mitigación; una tocada llega al borde derecho). Roto = invalidada: borde punteado rojo y ✗ en la vela del cierre
+    que la rompió, donde termina. Vencida: «sin resolver», borde gris. El resumen «respetados N · rotos M» va al panel."""
+    numero = {id(z): n for n, z in v.vivas + v.terminadas}
+    ultima = len(v.df) - 1
+    respetados = rotos = 0
+    for z in v.m15["zonas"]:
+        est = z["estado"]
+        if est not in ("mitigada", "tocada", "invalidada", "vencida"):
+            continue
+        n = numero.get(id(z), "–")
+        fin = None if est == "tocada" else next(i for i, e in z["historial"] if e == est)
+        compra = z["signo"] == 1
+        if est in ("mitigada", "tocada"):
+            color, rgb, veredicto = "#26a69a", "38,166,154", "respetado"
+            respetados += 1
+        elif est == "invalidada":
+            color, rgb, veredicto = "#ef5350", "239,83,80", "roto"
+            rotos += 1
+        else:
+            color, rgb, veredicto = "#9e9e9e", "158,158,158", "sin resolver"
+        toque = z["primer_toque"]
+        tip = (f"{'Extremo' if z['tipo'] == 'Extremo' else 'Decisional'} {z['dir']} {z['bajo']:.1f}–{z['alto']:.1f} · "
+               f"{veredicto}<br>estado: {est} · edad: {(ultima if fin is None else fin) - z['idx_ob']} velas"
+               f"<br>primer toque: {'—' if toque is None else f'vela {toque} ({v.hora(toque)})'}"
+               f"<br>fin: {'sigue viva' if fin is None else f'vela {fin} ({v.hora(fin)})'}")
+        p.rect(z["idx_ob"], fin, z["bajo"], z["alto"], linea=f"rgba({rgb},0.85)", ancho=0.9, dash=[2, 3],
+               tip=p.tip(tip))
+        if veredicto == "respetado" and toque is not None:
+            p.marcador(toque, z["alto"] if compra else z["bajo"], "circulo", color, 6, "✓", "t" if compra else "b",
+                       p.tip(f"✓ primer toque de la zona {n} · {veredicto}"), dy=-7 if compra else 7)
+        elif est == "invalidada":
+            p.marcador(fin, z["bajo"] if compra else z["alto"], "circulo", color, 6, "✗", "b" if compra else "t",
+                       p.tip(f"✗ cierre que rompió la zona {n}"), dy=7 if compra else -7)
+    p.resumen = f"respetados {respetados} · rotos {rotos}"
+    return respetados + rotos + sum(1 for z in v.m15["zonas"] if z["estado"] == "vencida")
 
 
 def _capa_zonas_tf_lw(tf):
@@ -1096,12 +1109,8 @@ REGISTRO_LW = (
     CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
     CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg"),
     CapaLW("14b", "OB + FVG", "Zonas", False, "#80deea", capa_ob_fvg_lw, "fvg"),
-    CapaLW("16", "R1 barrió liquidez", "Reglas", True, "#eeeeee", _capa_regla("R1")),
-    CapaLW("17", "R2 rompió con cuerpo", "Reglas", True, "#eeeeee", _capa_regla("R2")),
-    CapaLW("18", "R3 retroceso interno", "Reglas", True, "#eeeeee", _capa_regla("R3")),
-    CapaLW("19", "R4 sin mitigar", "Reglas", True, "#eeeeee", _capa_regla("R4")),
     CapaLW("21", "RSI + divergencia", "Zonas", False, "#ce93d8", capa_rsi_divergencia),
-    CapaLW("23", "Estado: zonas terminadas", "Vida", False, "#80cbc4", capa_terminadas_lw),
+    CapaLW("23", "Resultado del OB", "Vida", False, "#80cbc4", capa_resultado_lw),
     CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1"), solo_vista_m15=True),
     CapaLW("27b", "Zonas H4", "Contexto", False, "#ab47bc", _capa_zonas_tf_lw("H4"), solo_vista_m15=True),
     CapaLW("28", "EQH / EQL", "Liquidez", False, GRIS, capa_eqhl_lw, "eqhl", solo_m15=True),
@@ -1147,7 +1156,8 @@ def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa, tope_estructura=No
         capas.append({"num": capa.num, "nombre": capa.nombre, "grupo": capa.grupo, "color": capa.color,
                       "por_defecto": bool(defecto) and cuantos is not None,
                       "pendiente": cuantos is None and not bloqueada, "solo_m15": bloqueada,
-                      "cuantos": int(cuantos or 0), "items": p.items, **({"panel": p.panel} if p.panel else {})})
+                      "cuantos": int(cuantos or 0), "items": p.items, **({"panel": p.panel} if p.panel else {}),
+                      **({"resumen": p.resumen} if p.resumen else {})})
     return {
         "titulo": texto_titulo,
         "atr": round(float(res[tf]["atr"][-1]), 1),
@@ -1166,7 +1176,6 @@ def datos_visor(dfs, res, elementos, titulos, max_capa=4, tope_estructura=None):
         "titulo": titulo_de("M15"),
         "tfs": {tf: datos_tf(dfs, res, elementos, tf, titulo_de(tf), max_capa, tope_estructura) for tf in TFS_VISOR},
         "grupos": list(GRUPOS),
-        "reglas": LEYENDA_REGLAS,
     }
 
 
@@ -1540,7 +1549,7 @@ function construirPanel(){
       f.innerHTML = '<input type="checkbox"><span class="tira" style="background:' + c.color + '"></span><span class="nom"></span><span class="zoom"></span>';
       var inp = f.querySelector("input"); inp.disabled = bloqueada(c);
       f.querySelector(".nom").textContent = "#" + c.num + " · " + c.nombre +
-        (c.pendiente ? " — pendiente" : c.solo_m15 ? " — solo M15" : " (" + c.cuantos + ")");
+        (c.pendiente ? " — pendiente" : c.solo_m15 ? " — solo M15" : " (" + (c.resumen || c.cuantos) + ")");
       inp.addEventListener("change", function(e){ fijarCapa(c.num, e.target.checked); });
       f.addEventListener("dblclick", function(e){             // doble clic = aislar; otra vez = estado por defecto
         e.preventDefault(); if (bloqueada(c)) return;
@@ -1553,8 +1562,6 @@ function construirPanel(){
   var ayuda = document.createElement("div"); ayuda.className = "ayuda";
   ayuda.textContent = "Doble clic en una capa = aislarla (otra vez, estado por defecto). El # es la fila de la hoja de comparativa. Cada temporalidad guarda sus capas y su zoom.";
   panel.appendChild(ayuda);
-  var det = document.createElement("details"); det.innerHTML = "<summary>Leyenda R1–R4</summary><div></div>";
-  det.querySelector("div").innerHTML = DATOS.reglas; panel.appendChild(det);
   pintarCapas(); actualizarNotasZoom();
 }
 function alternarPanel(abrir){ panel.classList.toggle("abierto", abrir); btnCapas.classList.toggle("act", abrir); }
