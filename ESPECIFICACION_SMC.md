@@ -114,13 +114,13 @@ Cada pivote mayor nuevo se etiqueta comparándolo con el anterior del mismo lado
 - Dibujo (visor, capa #5): líneas moradas desde la vela de origen hasta donde termina cada punto; solo la pareja vigente llega al borde derecho. Strong termina cuando lo reemplaza otro del mismo tipo o una vela cierra más allá; Weak, en la vela del cambio de sentido que cierra su tramo. Se muestran los últimos N puntos (`--max-capa`; 0 = todos) y la etiqueta va pegada al extremo derecho de su línea (si dos se pisan, solo la más reciente).
 
 #### 6. BOS
-Cierre de **cuerpo** más allá de un weak point (el pivote más extremo aún libre). Si solo la mecha pasa y cierra dentro, no es BOS (es LG). Interno; genera los OB.
+Cierre de **cuerpo** más allá del **último pivote libre** de ese lado (el de mayor `idx`, posterior al strong point; con sesgo 0, cualquiera). Ya no es el pivote más extremo: un máximo (o mínimo) viejo sin romper no bloquea los BOS siguientes. Si solo la mecha pasa y cierra dentro, no es BOS (es LG). Interno; genera los OB. Dibujo (visor, capa #6): línea corta del pivote roto a la vela de cierre; sin tope salvo `--max-capa`.
 
 #### 7. LG (barrido de liquidez)
 Mecha fuera de un pivote (o de un EQH/EQL) y cierre dentro. Alimenta R1 y el CDC. Hoy basta cualquier penetración **[calibrar penetración mínima en ATR]**. Interno (la capa inducement dibuja los de pivotes IRL).
 
 #### 8. CDC (cambio de carácter)
-Dos pasos: (1) un LG del lado de la tendencia desde el último BOS/CDC; (2) un cierre de cuerpo más allá del strong point contrario. Sin el paso 1, esa ruptura es un BOS que cambia el sentido. Abre un TR nuevo. Dibujo: línea naranja "CDC" (últimos 4).
+Dos pasos: (1) un LG del lado de la tendencia desde el último **CDC** (un BOS no lo borra: solo un CDC reinicia el LG; con un BOS entre el barrido y la ruptura, la ruptura sigue siendo CDC); (2) un cierre de cuerpo más allá del strong point contrario. Sin el paso 1, esa ruptura es un BOS que cambia el sentido. Abre un TR nuevo. Dibujo: línea naranja "CDC" (todos; `--max-capa` los limita a los últimos N).
 
 #### 9. TR (rango de trabajo) y su 50 %
 - Un TR va de su **ancla** (origen de la tendencia) al extremo del movimiento. **Un BOS no re-ancla el TR:** lo extiende hasta el nuevo extremo y conserva su ancla. Un **CDC** cierra el TR vigente y abre el TR **nuevo**, en sentido contrario, desde el origen del movimiento que rompe (no desde el strong point roto) hasta el extremo de la vela de ruptura. Ese TR nuevo (el que abre el CDC, no el que cierra) es el **establecido**. `tr_trabajo` = el último establecido. El TR en formación (aún sin CDC que lo establezca) se dibuja aparte.

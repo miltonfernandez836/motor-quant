@@ -84,7 +84,7 @@ CONFIG = {
 }
 
 # Cambia cada vez que cambia una regla: el laboratorio no mezcla resultados de versiones distintas
-VERSION_REGLAS = "2a"
+VERSION_REGLAS = "2b"
 ESTADOS_VIVOS = ("en_formacion", "fresca", "tocada")
 ESTADOS_CANDIDATOS = ("fresca", "tocada")
 NOMBRE_SESGO = {1: "alcista", -1: "bajista", 0: "rango"}
@@ -243,7 +243,7 @@ def detectar(df, tf="M15", cfg=None):
     weak = None                             # weak vigente: extremo en vivo del tramo actual (registro de `puntos`)
     bias = 0
     fuerte = None                           # strong point vigente (origen del último tramo): {'idx','precio'}
-    lg_desde = {"alto": False, "bajo": False}  # LG ocurrido desde el último BOS/CDC
+    lg_desde = {"alto": False, "bajo": False}  # LG ocurrido desde el último CDC o cambio de sentido
     tr = None
 
     def abrir_tr(d, idx_ancla, t, ancla, extremo, estado):
@@ -427,7 +427,8 @@ def detectar(df, tf="M15", cfg=None):
 
         bias = d
         fuerte = {"idx": int(s), "precio": float(precio_s)}
-        lg_desde["alto"] = lg_desde["bajo"] = False
+        if tipo != "BOS":                       # un BOS no borra el LG: solo lo reinicia un CDC
+            lg_desde["alto"] = lg_desde["bajo"] = False
 
     def _irl_en_rango(precio, z):
         lo = min(z["precio_fuerte"], z["ext_imp"])
@@ -497,8 +498,8 @@ def detectar(df, tf="M15", cfg=None):
         desde = fuerte["idx"] if fuerte is not None else -1
         c_altos = [p for p in libres["alto"] if p["idx"] > desde]
         c_bajos = [p for p in libres["bajo"] if p["idx"] > desde]
-        ref_alto = dict(max(c_altos, key=lambda p: (p["precio"], p["idx"]))) if c_altos else None
-        ref_bajo = dict(min(c_bajos, key=lambda p: (p["precio"], -p["idx"]))) if c_bajos else None
+        ref_alto = dict(max(c_altos, key=lambda p: p["idx"])) if c_altos else None
+        ref_bajo = dict(max(c_bajos, key=lambda p: p["idx"])) if c_bajos else None
         rompe_alto = ref_alto is not None and c[t] > ref_alto["precio"]
         rompe_bajo = ref_bajo is not None and c[t] < ref_bajo["precio"]
         for lado in ("alto", "bajo"):

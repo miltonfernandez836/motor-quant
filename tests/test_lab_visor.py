@@ -467,7 +467,7 @@ def test_estado_por_defecto_en_h1_y_h4_y_capas_solo_m15(completo):
 def test_cada_temporalidad_dibuja_con_su_propio_nucleo(mundo, completo):
     res = mundo[1]
     h1 = {c["num"]: c for c in completo["tfs"]["H1"]["capas"]}
-    assert h1["2"]["cuantos"] == len(res["H1"]["pivotes"]) and h1["8"]["cuantos"] <= 4
+    assert h1["2"]["cuantos"] == len(res["H1"]["pivotes"]) and h1["8"]["cuantos"] == sum(e["tipo"] == "CDC" for e in res["H1"]["eventos"])
     vivas = [z for z in res["H1"]["zonas"] if z["estado"] in ("fresca", "tocada")]
     assert h1["12"]["cuantos"] + h1["13"]["cuantos"] == len(vivas)
     h4 = {c["num"]: c for c in completo["tfs"]["H4"]["capas"]}
@@ -565,3 +565,22 @@ def test_la_capa_5_muestra_los_ultimos_n_puntos_segun_max_capa(mundo):
     cuenta = lambda k: next(c["cuantos"] for c in visor.datos_visor(dfs, res, elementos, "t", max_capa=k)
                             ["tfs"]["M15"]["capas"] if c["num"] == "5")
     assert cuenta(2) == 2 and cuenta(4) == 4 and cuenta(0) == pts > 6
+
+
+# ---------------------------------------------------------------------------
+# #6 BOS, #7 LG y #8 CDC: sin tope salvo que se pase --max-capa
+# ---------------------------------------------------------------------------
+def test_bos_lg_y_cdc_salen_completos_y_solo_max_capa_los_limita(mundo):
+    dfs, res, elementos, _ = mundo
+    cuenta = lambda **kw: {c["num"]: c["cuantos"] for c in visor.datos_visor(dfs, res, elementos, "t", **kw)
+                           ["tfs"]["M15"]["capas"] if c["num"] in ("6", "7", "8")}
+    eventos = res["M15"]["eventos"]
+    total = {"6": sum(e["tipo"] == "BOS" for e in eventos), "7": sum(e["tipo"] == "LG" for e in eventos),
+             "8": sum(e["tipo"] == "CDC" for e in eventos)}
+    assert cuenta() == total and total["8"] > 4                      # sin tope fijo: ya no «los últimos 4»
+    assert cuenta(max_capa=3, tope_estructura=3) == {"6": 3, "7": 3, "8": 3}
+    assert cuenta(max_capa=0, tope_estructura=0) == total
+    args = visor.leer_argumentos([])
+    assert args.max_capa == 4 and not args.max_capa_dado
+    args = visor.leer_argumentos(["--max-capa", "7"])
+    assert args.max_capa == 7 and args.max_capa_dado

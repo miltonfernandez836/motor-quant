@@ -42,11 +42,13 @@ BASE_IMPULSO = [
     (30.5, 30.8, 22, 22.5), (22.5, 40, 22.4, 39.5), (39.5, 44, 39, 43.5), (43.5, 44.5, 43, 44.4),
     (44.4, 50, 44, 49.5),
 ]
-# Igual pero el impulso tiene un HL interno bien separado del Extremo (vela 7, mín 36.5)
+# Igual pero el impulso tiene un HL interno bien separado del Extremo (vela 7, mín 36.5). Los máximos de las velas
+# 5-8 suben sin parar (40, 40.5, 41, 44): no queda ningún pivote alto libre entre el 45 y el BOS, así que el BOS
+# (referencia = último pivote libre) rompe el 45 en idx10 y el Decisional existe.
 CON_HL_INTERNO = [
     (40, 40.5, 39.5, 40), (40, 45, 39.8, 44), (44, 44.2, 41, 41.5), (41.5, 41.6, 30, 30.5),
     (30.5, 30.8, 22, 22.5), (22.5, 40, 22.4, 39.5), (39.5, 40.5, 38.5, 38.8),
-    (38.8, 39, 36.5, 36.9), (36.9, 44, 36.8, 43.5), (43.5, 44.5, 43, 44.0),
+    (38.8, 41, 36.5, 36.9), (36.9, 44, 36.8, 43.5), (43.5, 44.5, 43, 44.0),
     (44, 50, 43.8, 49.5),
 ]
 
@@ -98,7 +100,7 @@ def test_extremo_y_decisional_cuando_hay_hl_interno_separado():
     assert set(por_tipo) == {"Extremo", "Decisional"}
     ext, dec = por_tipo["Extremo"], por_tipo["Decisional"]
     assert (ext["bajo"], ext["alto"]) == (22.0, 30.8)
-    assert (dec["bajo"], dec["alto"]) == (36.5, 39.0) and dec["idx_ob"] == 7
+    assert (dec["bajo"], dec["alto"]) == (36.5, 41.0) and dec["idx_ob"] == 7
     assert dec["bajo"] - ext["alto"] >= 0.5 * dec["atr"]            # separación >= 0.5 ATR
 
 
@@ -325,6 +327,10 @@ SIN_LG = CDC_BASE + [(48.5, 49.5, 47, 48), (48, 48.2, 30, 31), (31, 31.5, 18, 19
 LG_ANTES_DEL_BOS = CDC_BASE + [(48.5, 51, 47, 48), (48, 48.5, 45, 46), (46, 55, 45.5, 54), (54, 54.2, 30, 31)]
 
 
+# Igual que LG_ANTES_DEL_BOS pero sin el barrido del high (el máximo de idx10 no supera 50): ruptura contraria = BOS
+BOS_CONTRARIO_SIN_LG = CDC_BASE + [(48.5, 49.5, 47, 48), (48, 48.5, 45, 46), (46, 55, 45.5, 54), (54, 54.2, 30, 31)]
+
+
 def puntos(res, desde=0):
     return [(p["tipo"], p["idx"], p["precio"]) for p in res["puntos"] if p["conocido_en"] >= desde]
 
@@ -414,11 +420,49 @@ def test_las_erl_y_el_tp_final_siguen_usando_el_weak_anterior_el_nivel_roto():
                                                                            ("weak_high", 1, 45.0)]
 
 
-def test_fila8_un_lg_anterior_al_ultimo_bos_no_sirve_para_el_cdc():
+def test_fila8_un_bos_entre_el_barrido_y_la_ruptura_ya_no_borra_el_lg_y_da_cdc():
+    """El LG del high (idx10) sigue valiendo tras el BOS alcista de idx12: la ruptura del strong low en idx13 es CDC."""
     r = smc.detectar(velas(LG_ANTES_DEL_BOS), "M15", CFG)
     assert [e["idx"] for e in tipos(r, "LG") if e["lado"] == "alto"] == [10]
-    assert [(e["idx"], e["dir"]) for e in tipos(r, "BOS")] == [(8, 1), (12, 1), (13, -1)]
-    assert tipos(r, "CDC") == []
+    assert [(e["idx"], e["dir"]) for e in tipos(r, "BOS")] == [(8, 1), (12, 1)]
+    assert [(e["idx"], e["dir"]) for e in tipos(r, "CDC")] == [(13, -1)]
+
+
+def test_fila8_sin_lg_la_misma_ruptura_sigue_siendo_bos():
+    r = smc.detectar(velas(BOS_CONTRARIO_SIN_LG), "M15", CFG)
+    assert tipos(r, "LG") == [] or all(e["lado"] != "alto" for e in tipos(r, "LG"))
+    assert [(e["idx"], e["dir"]) for e in tipos(r, "BOS")] == [(8, 1), (12, 1), (13, -1)] and tipos(r, "CDC") == []
+
+
+def test_fila8_un_cdc_si_reinicia_el_lg():
+    """Tras un CDC el LG anterior ya no vale: un nuevo quiebre sin barrido nuevo es BOS."""
+    r = smc.detectar(velas(CON_CDC + [(19, 30, 18.5, 29), (29, 29.5, 15, 16)]), "M15", CFG)
+    assert [(e["idx"], e["dir"]) for e in tipos(r, "CDC")][0] == (12, -1)
+    assert len(tipos(r, "CDC")) == 1
+
+
+# ---------------------------------------------------------------------------
+# Fila 6: la referencia del BOS es el ÚLTIMO pivote libre, no el más extremo
+# ---------------------------------------------------------------------------
+# Un máximo viejo y alto (60, idx1) nunca se rompe; la subida posterior forma un pivote 45 (idx6) y la vela idx8
+# cierra sobre él. Con la regla anterior (el más extremo) el 60 bloqueaba el BOS para siempre.
+MAXIMO_VIEJO_NO_BLOQUEA = [
+    (40, 41, 39, 40), (40, 60, 39.5, 41), (41, 42, 38, 39), (39, 40, 30, 31),
+    (31, 36, 30, 35), (35, 40, 34, 39), (39, 45, 38, 44), (44, 44.5, 40, 41),
+    (41, 47, 40.5, 46),
+]
+
+
+def test_fila6_un_maximo_viejo_sin_romper_no_bloquea_el_bos():
+    r = smc.detectar(velas(MAXIMO_VIEJO_NO_BLOQUEA), "M15", CFG)
+    bos = tipos(r, "BOS")
+    assert [(e["idx"], e["dir"], e["nivel"], e["idx_nivel"]) for e in bos][:1] == [(8, 1, 45.0, 6)]
+    assert max(c for c in velas(MAXIMO_VIEJO_NO_BLOQUEA)["close"]) < 60          # el 60 nunca se rompió
+
+
+def test_fila6_en_baja_un_minimo_viejo_tampoco_bloquea_el_bos():
+    r = smc.detectar(espejo(velas(MAXIMO_VIEJO_NO_BLOQUEA)), "M15", CFG)
+    assert [(e["idx"], e["dir"], e["nivel"], e["idx_nivel"]) for e in tipos(r, "BOS")][:1] == [(8, -1, 55.0, 6)]
 
 
 def test_fila9_el_tr_establecido_es_el_que_abre_el_cdc_no_el_que_cierra():
@@ -459,7 +503,7 @@ def test_filas9_y_10_el_caso_en_venta_es_el_espejo():
 
 
 def test_fila9_un_bos_contrario_que_no_pierde_el_ancla_no_cierra_el_tr():
-    r = smc.detectar(velas(LG_ANTES_DEL_BOS), "M15", CFG)       # idx13: BOS bajista, cierre 31 > 22
+    r = smc.detectar(velas(BOS_CONTRARIO_SIN_LG), "M15", CFG)   # idx13: BOS bajista, cierre 31 > 22
     assert r["sesgo"] == "bajista" and r["trs"] == []
     assert (r["tr"]["dir"], r["tr"]["bajo"], r["tr"]["alto"], r["tr"]["idx_bos"]) == (1, 22.0, 55.0, 8)
     z = next(z for z in r["zonas"] if z["idx_creacion"] == 13)
@@ -467,7 +511,7 @@ def test_fila9_un_bos_contrario_que_no_pierde_el_ancla_no_cierra_el_tr():
 
 
 @pytest.mark.parametrize("lista,fin", [(SIN_LG, 12),                                     # con BOS en esa vela
-                                       (LG_ANTES_DEL_BOS + [(31, 31.5, 18, 19)], 14)])   # sin BOS ni CDC
+                                       (BOS_CONTRARIO_SIN_LG + [(31, 31.5, 18, 19)], 14)])   # sin BOS ni CDC
 def test_fila9_cerrar_mas_alla_del_ancla_cierra_el_tr_y_empieza_el_contrario(lista, fin):
     r = smc.detectar(velas(lista), "M15", CFG)
     cerrado, nuevo = r["trs"][-1], r["tr"]
@@ -573,9 +617,9 @@ def test_fila13_el_decisional_antes_del_50_existe_y_su_profundidad_se_congela_al
     r = smc.detectar(velas(CON_HL_INTERNO), "M15", CFG)
     por_tipo = {z["tipo"]: z for z in r["zonas"]}
     assert por_tipo["Extremo"]["prof_pct"] is None
-    assert por_tipo["Decisional"]["prof_pct"] == pytest.approx((50 - 37.75) / (50 - 22) * 100)   # antes del 50 %
+    assert por_tipo["Decisional"]["prof_pct"] == pytest.approx((50 - 38.75) / (50 - 22) * 100)   # antes del 50 %
     impulso = CON_HL_INTERNO + [(49.5, 55, 49, 54)]                  # el impulso sigue: nuevo extremo 55
-    final = (55 - 37.75) / (55 - 22) * 100
+    final = (55 - 38.75) / (55 - 22) * 100
     for lista in (impulso, impulso + [(54, 54.5, 52, 52.5), (52.5, 70, 52, 69)]):    # fresca y luego sube más
         z = next(z for z in smc.detectar(velas(lista), "M15", CFG)["zonas"]
                  if z["tipo"] == "Decisional" and z["idx_ob"] == 7)

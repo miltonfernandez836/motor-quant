@@ -180,8 +180,9 @@ def etiqueta(n, z, puntaje=True):
 # Vista: lo que necesitan las funciones de dibujo
 # =====================================================================
 class Vista:
-    def __init__(self, dfs, res, elementos, n_velas, max_capa, agrupar, tf="M15"):
+    def __init__(self, dfs, res, elementos, n_velas, max_capa, agrupar, tf="M15", tope_estructura=None):
         self.dfs, self.res, self.elementos, self.max_capa, self.agrupar = dfs, res, elementos, max_capa, agrupar
+        self.tope_estructura = tope_estructura   # BOS, LG y CDC (HTML): None = todos; N = los últimos N (--max-capa dado)
         self.tf = tf
         self.df = dfs[tf]
         self.m15 = res[tf]            # resultado del núcleo de la temporalidad que se dibuja
@@ -774,8 +775,8 @@ def capa_strong_weak_lw(v, p):
 def _capa_evento(tipo, color, rotulo):
     def dibujar(v, p):
         eventos = [e for e in v.m15["eventos"] if e["tipo"] == tipo]
-        if tipo == "CDC":
-            eventos = eventos[-v.tope(CONFIG_VISOR["CDC_ULTIMOS"]):]
+        if v.tope_estructura:
+            eventos = eventos[-v.tope_estructura:]
         for e in eventos:
             sentido = "alcista" if e.get("dir") == 1 else "bajista"
             p.linea(e["idx_nivel"], e["idx"], e["nivel"], color=color, ancho=1.5 if tipo == "CDC" else 1,
@@ -789,6 +790,8 @@ def _capa_evento(tipo, color, rotulo):
 def capa_lg(v, p):
     h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
     eventos = [e for e in v.m15["eventos"] if e["tipo"] == "LG"]
+    if v.tope_estructura:
+        eventos = eventos[-v.tope_estructura:]
     for e in eventos:
         alto = e["lado"] == "alto"
         p.linea(e["idx_nivel"], e["idx"], e["nivel"], color="#e0e0e0", ancho=1, dash=[2, 3],
@@ -1048,12 +1051,12 @@ def _orden_num(num):
 RUTA_LIBRERIA = os.path.join(LAB, "vendor", "lightweight-charts.standalone.production.js")
 
 
-def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa):
+def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa, tope_estructura=None):
     """Datos de una temporalidad: sus velas, su ATR y una entrada por capa con sus primitivas.
     Una capa sin implementar sale con `pendiente`; una que el núcleo solo calcula en M15, con `solo_m15` en H1/H4
     (ambas sin primitivas); las zonas H1/H4 (#27, #27b) no salen en H1/H4."""
     df = dfs[tf]
-    v = Vista(dfs, res, elementos, len(df), max_capa, 0, tf)
+    v = Vista(dfs, res, elementos, len(df), max_capa, 0, tf, tope_estructura)
     capas = []
     for capa in sorted(REGISTRO_LW, key=lambda c: _orden_num(c.num)):
         if tf != "M15" and capa.solo_vista_m15:
@@ -1076,13 +1079,13 @@ def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa):
     }
 
 
-def datos_visor(dfs, res, elementos, titulos, max_capa=4):
+def datos_visor(dfs, res, elementos, titulos, max_capa=4, tope_estructura=None):
     """JSON que consume la página: una entrada por temporalidad (M15, H1, H4) con velas, ATR y capas.
     `titulos`: texto o dict {tf: texto}."""
     titulo_de = (lambda tf: titulos[tf]) if isinstance(titulos, dict) else (lambda tf: titulos)
     return {
         "titulo": titulo_de("M15"),
-        "tfs": {tf: datos_tf(dfs, res, elementos, tf, titulo_de(tf), max_capa) for tf in TFS_VISOR},
+        "tfs": {tf: datos_tf(dfs, res, elementos, tf, titulo_de(tf), max_capa, tope_estructura) for tf in TFS_VISOR},
         "grupos": list(GRUPOS),
         "reglas": LEYENDA_REGLAS,
     }
@@ -1512,9 +1515,14 @@ def leer_argumentos(argv=None):
     ap.add_argument("--sin-descarga", action="store_true", help="no descarga: usa solo las velas ya guardadas")
     ap.add_argument("--actualizar", action="store_true",
                     help="antes, actualiza la caché del laboratorio (lab_datos: 12 meses)")
-    ap.add_argument("--max-capa", type=int, default=smc.CONFIG["CAPA_MAX_ELEMENTOS"],
-                    help="elementos por capa opcional, los más cercanos al precio (0 = sin tope)")
+    ap.add_argument("--max-capa", type=int, default=None,
+                    help=f"elementos por capa opcional, los más cercanos al precio (por defecto "
+                         f"{smc.CONFIG['CAPA_MAX_ELEMENTOS']}; 0 = sin tope). Si se da, también limita BOS, LG, CDC "
+                         f"y Strong/Weak a los últimos N; sin darlo, BOS, LG y CDC salen completos")
     args = ap.parse_args(argv)
+    args.max_capa_dado = args.max_capa is not None
+    if args.max_capa is None:
+        args.max_capa = smc.CONFIG["CAPA_MAX_ELEMENTOS"]
     if args.max_capa < 0:
         ap.error("--max-capa no puede ser negativo")
     return args
@@ -1550,7 +1558,8 @@ def principal(argv=None):
     texto = titulo(args.simbolo, dfs, res, t_fin)
     textos = {tf: titulo(args.simbolo, dfs, res, t_fin, tf) for tf in TFS_VISOR}
     os.makedirs(DIR_VISOR, exist_ok=True)
-    datos = datos_visor(dfs, res, elementos, textos, args.max_capa)
+    datos = datos_visor(dfs, res, elementos, textos, args.max_capa,
+                        args.max_capa if args.max_capa_dado else None)
     ruta_html = os.path.join(DIR_VISOR, f"visor_{args.simbolo}.html")
     with open(ruta_html, "w", encoding="utf-8") as f:
         f.write(pagina(datos))
