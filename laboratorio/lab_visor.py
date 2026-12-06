@@ -649,6 +649,12 @@ class Primitivas:
                            "y1": float(alto), "relleno": relleno, "linea": linea, "w": ancho, "dash": dash,
                            "tip": tip, "flecha": flecha})
 
+    def centro(self, i0, i1, y, txt, color, tam=18, min_ancho=20):
+        """Símbolo grande centrado en el recuadro [i0, i1] (i1 None = borde derecho) a la altura y; el JS lo centra
+        sobre la parte visible del recuadro y lo oculta si este mide menos de min_ancho px."""
+        self.items.append({"k": "c", "i0": int(i0), "i1": None if i1 is None else int(i1), "y": float(y), "txt": txt,
+                           "color": color, "tam": tam, "min_ancho": min_ancho})
+
     def linea(self, i0, i1, y0, y1=None, color="#bdbdbd", ancho=1.0, dash=None, tip=None):
         self.items.append({"k": "l", "i0": int(i0), "i1": None if i1 is None else int(i1), "y0": float(y0),
                            "y1": float(y0 if y1 is None else y1), "color": color, "w": ancho, "dash": dash,
@@ -975,12 +981,8 @@ def capa_resultado_lw(v, p):
                f"<br>fin: {'sigue viva' if fin is None else f'vela {fin} ({v.hora(fin)})'}")
         p.rect(z["idx_ob"], fin, z["bajo"], z["alto"], linea=f"rgba({rgb},0.85)", ancho=0.9, dash=[2, 3],
                tip=p.tip(tip))
-        if veredicto == "respetado" and toque is not None:
-            p.marcador(toque, z["alto"] if compra else z["bajo"], "circulo", color, 6, "✓", "t" if compra else "b",
-                       p.tip(f"✓ primer toque de la zona {n} · {veredicto}"), dy=-7 if compra else 7)
-        elif est == "invalidada":
-            p.marcador(fin, z["bajo"] if compra else z["alto"], "circulo", color, 6, "✗", "b" if compra else "t",
-                       p.tip(f"✗ cierre que rompió la zona {n}"), dy=7 if compra else -7)
+        if veredicto != "sin resolver":      # ✓/✗ grande al centro del recuadro (la vela del toque y la de fin: tooltip)
+            p.centro(z["idx_ob"], fin, (z["bajo"] + z["alto"]) / 2, "✓" if veredicto == "respetado" else "✗", color)
     p.resumen = f"respetados {respetados} · rotos {rotos}"
     return respetados + rotos + sum(1 for z in v.m15["zonas"] if z["estado"] == "vencida")
 
@@ -1363,6 +1365,14 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
         if (yb < 0) dibujarFlecha(ctx, W, H, it, color, true);
         else if (ya > H) dibujarFlecha(ctx, W, H, it, color, false);
       }
+    } else if (k === "c" && pasada === 1){
+      // símbolo de resultado: centro de la parte visible del recuadro; tamaño fijo, con halo oscuro
+      var c0 = xi(it.i0), c1 = it.i1 === null ? W : xi(it.i1), cy = yp(it.y);
+      if (c0 === null || c1 === null || cy === null || c1 - c0 < it.min_ancho || c1 < 0 || c0 > W) return;
+      var cx = (Math.max(c0, 0) + Math.min(c1, W)) / 2;
+      ctx.font = "bold " + it.tam + "px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.lineJoin = "round"; ctx.lineWidth = 4; ctx.strokeStyle = "rgba(13,17,23,0.92)"; ctx.setLineDash([]);
+      ctx.strokeText(it.txt, cx, cy); ctx.fillStyle = it.color; ctx.fillText(it.txt, cx, cy);
     } else if (k === "l" && pasada === 0){
       var xa2 = xi(it.i0), xb2 = it.i1 === null ? W : xi(it.i1), y0 = yp(it.y0), y1 = yp(it.y1);
       if (xa2 === null || xb2 === null || y0 === null || y1 === null || xb2 < 0 || xa2 > W) return;

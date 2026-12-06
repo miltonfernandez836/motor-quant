@@ -362,7 +362,7 @@ def test_el_json_trae_primitivas_por_capa_y_cada_tooltip_lleva_su_numero(datos):
         if c["cuantos"]:
             assert c["items"], c["nombre"]
         for it in c["items"]:
-            assert it["k"] in ("r", "l", "t", "m", "s")
+            assert it["k"] in ("r", "l", "t", "m", "s", "c")
             if it.get("tip"):
                 assert it["tip"].startswith(f"#{c['num']} · "), (c["num"], it["tip"])
     assert {"9b", "10"}.isdisjoint(c["num"] for c in datos["capas"])               # fundidas en #9
@@ -417,14 +417,19 @@ def test_23_resultado_del_ob_respetado_roto_y_sin_resolver_en_las_tres_temporali
         assert all(it["dash"] and it["relleno"] is None for it in cajas)
         for it in cajas:
             assert all(w in it["tip"] for w in ("estado:", "edad:", "primer toque:", "fin:"))
-        marcas = [it["txt"] for it in capa["items"] if it["k"] == "m"]
-        assert marcas.count("✗") == len(rotas)
-        assert marcas.count("✓") == sum(1 for z in resp if z["primer_toque"] is not None)
+        assert not any(it["k"] == "m" for it in capa["items"])             # ya no hay marca pequeña en la vela
+        simbolos = [it for it in capa["items"] if it["k"] == "c"]
+        assert len(simbolos) == len(resp) + len(rotas)
+        for z in resp + rotas:             # cada zona con resultado: su símbolo en el centro (x: i0..i1, y: precio medio)
+            fin = None if z["estado"] == "tocada" else next(i for i, e in z["historial"] if e == z["estado"])
+            esperado = "✓" if z["estado"] != "invalidada" else "✗"
+            assert any(it["i0"] == z["idx_ob"] and it["i1"] == fin and it["txt"] == esperado
+                       and it["y"] == pytest.approx((z["bajo"] + z["alto"]) / 2) and it["tam"] == 18
+                       and it["color"] == ("#ef5350" if esperado == "✗" else "#26a69a") for it in simbolos), z["idx_ob"]
         assert sum("rgba(239,83,80" in it["linea"] for it in cajas) == len(rotas)
         assert sum("rgba(158,158,158" in it["linea"] for it in cajas) == len(venc)
-        for z in rotas:                    # la ✗ está en la vela del cierre que la rompió y la zona termina ahí
+        for z in rotas:                    # la zona termina en la vela del cierre que la rompió
             fin = next(i for i, e in z["historial"] if e == "invalidada")
-            assert any(it["k"] == "m" and it["txt"] == "✗" and it["i"] == fin for it in capa["items"])
             assert any(it["k"] == "r" and it["i1"] == fin and it["i0"] == z["idx_ob"] for it in cajas)
         for z in resp:
             if z["estado"] == "mitigada":
