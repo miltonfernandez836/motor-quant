@@ -649,10 +649,13 @@ class Primitivas:
     def tip(self, texto):
         return f"#{self.num} · {texto}"
 
-    def rect(self, i0, i1, bajo, alto, relleno=None, linea=None, ancho=1.0, dash=None, tip=None, flecha=None):
+    def rect(self, i0, i1, bajo, alto, relleno=None, linea=None, ancho=1.0, dash=None, tip=None, flecha=None,
+             patron=None, min_w=0, oculta_con=None):
+        """patron: color rgba de las rayas diagonales a 45° (relleno de canvas con createPattern); min_w: ancho mínimo
+        en px de la caja; oculta_con: lista de capas que, encendidas TODAS a la vez, ocultan este elemento."""
         self.items.append({"k": "r", "i0": int(i0), "i1": None if i1 is None else int(i1), "y0": float(bajo),
                            "y1": float(alto), "relleno": relleno, "linea": linea, "w": ancho, "dash": dash,
-                           "tip": tip, "flecha": flecha})
+                           "tip": tip, "flecha": flecha, "patron": patron, "min_w": min_w, "oculta_con": oculta_con})
 
     def centro(self, i0, i1, y, txt, color, tam=18, min_ancho=20):
         """Símbolo grande centrado en el recuadro [i0, i1] (i1 None = borde derecho) a la altura y; el JS lo centra
@@ -901,18 +904,42 @@ def _fvg_ligados(v):
     return {z["fvg"]["idx"]: z for z in v.m15["zonas"] if z["fvg"] is not None}
 
 
+NOTAS_CAPA = {"14": "azul = alcista, naranja = bajista; más fuerte = fresco, más tenue = parcial; "
+                    "borde claro = ligado a un OB"}
+AMARILLO = "255,214,0"                   # #ffd600: OB + FVG ligado (#14b)
+TRAZO_FVG_14B = {"fresca": 0.95, "parcial": 0.65, "rellena": 0.40}
+
+
+def _dibujados_por_14b(v):
+    """{idx del FVG: ¿depende de #23?} de los FVG que #14b dibuja: los de un OB vivo siempre; los de un OB terminado
+    solo con #23 encendida."""
+    vivas = {id(z) for _, z in v.vivas}
+    salida = {}
+    for z in v.m15["zonas"]:
+        if z["fvg"] is None:
+            continue
+        if id(z) in vivas:
+            salida[z["fvg"]["idx"]] = False
+        elif any(z is w for _, w in v.terminadas):
+            salida.setdefault(z["fvg"]["idx"], True)
+    return salida
+
+
 def capa_fvg_lw(v, p):
-    """#14: FVG vigentes (fresca o parcial; nunca los rellenos), sin tope, de la vela t-2 al borde derecho. Opacidad
-    suave; el borde es más claro si el FVG está ligado a un OB."""
+    """#14: FVG vigentes (fresca o parcial; nunca los rellenos), sin tope, de la vela t-2 al borde derecho. Azul
+    alcista, naranja bajista; opacidad según estado; el borde es más claro si el FVG está ligado a un OB. Los que
+    #14b ya dibuja se omiten mientras #14b (y #23, si su OB está terminado) estén encendidas."""
     if "fvg" not in v.elementos:
         return None
     ligados = _fvg_ligados(v)
+    en_14b = _dibujados_por_14b(v)
     vigentes = [e for e in v.elementos["fvg"] if e["estado"] != "rellena"]
     for e in vigentes:
         rgb = "79,195,247" if e["dir"] == 1 else "255,171,145"
         z = ligados.get(e["idx"])
+        oculta = None if e["idx"] not in en_14b else (["14b", "23"] if en_14b[e["idx"]] else ["14b"])
         p.rect(e["idx_ini"], None, e["bajo"], e["alto"], relleno=f"rgba({rgb},{OPACIDAD_FVG[e['estado']]})",
-               linea=f"rgba({rgb},{0.95 if z else 0.45})", ancho=1.4 if z else 0.6,
+               linea=f"rgba({rgb},{0.95 if z else 0.45})", ancho=1.4 if z else 0.6, oculta_con=oculta,
                tip=p.tip(f"FVG {'alcista' if e['dir'] == 1 else 'bajista'} {e['estado']} · relleno "
                          f"{e['pct_relleno'] * 100:.0f}% · {e['bajo']:.1f}–{e['alto']:.1f}"
                          + (" · ligado a un OB" if z else "")))
@@ -922,9 +949,10 @@ def capa_fvg_lw(v, p):
 
 
 def capa_ob_fvg_lw(v, p):
-    """#14b: solo los OB con un FVG ligado, juntos: mismo color de borde y una línea fina del OB a su FVG. Los OB
-    vivos siempre; los terminados solo con #23 encendida (el JS oculta esos elementos, `si`). El FVG ligado se dibuja
-    aunque esté relleno, hasta su vela de relleno."""
+    """#14b: solo los OB con un FVG ligado, juntos y en amarillo (#ffd600). OB: contorno sólido (punteado si está
+    terminado) y relleno suave; FVG: contorno y relleno rayado a 45° con trazo según estado (fresca > parcial >
+    rellena); si ya está relleno su caja termina en la vela de relleno con un mínimo de ~8 px. Etiqueta a la izquierda
+    del OB «N · EXT + FVG» / «N · DEC + FVG». Los OB vivos siempre; los terminados solo con #23 (`si`)."""
     if "fvg" not in v.elementos:
         return None
     h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
@@ -938,17 +966,17 @@ def capa_ob_fvg_lw(v, p):
             continue
         viva = any(z is w for _, w in v.vivas)
         fin_ob = None if viva else next(i for i, st in z["historial"] if st == z["estado"])
-        rgb = RGB[z["dir"]]
-        borde = f"rgba({rgb},0.95)"
-        fin_fvg_ = fin_fvg(e, h, l)
+        trazo = TRAZO_FVG_14B[e["estado"]]
         antes = len(p.items)
-        p.rect(z["idx_ob"], fin_ob, z["bajo"], z["alto"], relleno=f"rgba({rgb},0.14)", linea=borde, ancho=1.4,
-               dash=None if viva else [2, 3], tip=p.tip(f"{etiqueta(n, z)} + FVG ligado<br>{detalle(z)}"))
-        p.rect(e["idx_ini"], fin_fvg_, e["bajo"], e["alto"], relleno=f"rgba({rgb},{OPACIDAD_FVG[e['estado']]})",
-               linea=borde, ancho=1.4,
+        tipo = "EXT" if z["tipo"] == "Extremo" else "DEC"
+        p.rect(z["idx_ob"], fin_ob, z["bajo"], z["alto"], relleno=f"rgba({AMARILLO},0.14)",
+               linea=f"rgba({AMARILLO},0.95)", ancho=1.4, dash=None if viva else [2, 3],
+               tip=p.tip(f"{n} · {tipo} + FVG ligado<br>{detalle(z)}"))
+        p.rect(e["idx_ini"], fin_fvg(e, h, l), e["bajo"], e["alto"], linea=f"rgba({AMARILLO},{trazo})", ancho=1.2,
+               patron=f"rgba({AMARILLO},{trazo})", min_w=8,
                tip=p.tip(f"FVG ligado al OB {n} · {e['estado']} · {e['bajo']:.1f}–{e['alto']:.1f}"))
-        p.linea(z["idx_ob"], e["idx_ini"], (z["bajo"] + z["alto"]) / 2, (e["bajo"] + e["alto"]) / 2,
-                color=f"rgba({rgb},0.8)", ancho=0.8)
+        p.texto(z["idx_ob"], (z["bajo"] + z["alto"]) / 2, f"{n} · {tipo} + FVG", f"rgb({AMARILLO})", "l", 11,
+                anclar=True)
         if not viva:                      # los elementos de un OB terminado dependen de #23
             for it in p.items[antes:]:
                 it["si"] = "23"
@@ -1334,6 +1362,7 @@ def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa, tope_estructura=No
                       "por_defecto": bool(defecto) and cuantos is not None,
                       "pendiente": cuantos is None and not bloqueada, "solo_m15": bloqueada,
                       "cuantos": int(cuantos or 0), "items": p.items, **({"panel": p.panel} if p.panel else {}),
+                      **({"nota": NOTAS_CAPA[capa.num]} if capa.num in NOTAS_CAPA else {}),
                       **({"resumen": p.resumen} if p.resumen else {})})
     return {
         "titulo": texto_titulo,
@@ -1441,6 +1470,19 @@ function xi(i){ return tiempo.logicalToCoordinate(i); }
 function yp(p){ return serie.priceToCoordinate(p); }
 function reiniciarFlechas(){ FLECHAS.arriba = 0; FLECHAS.abajo = 0; FLECHAS.programado = false; }
 function textoDe(it){ return (it.sw && !estadoCapas[it.sw] && it.txt_sin) ? it.txt_sin : it.txt; }
+function ocultoPorOtras(it){     // #14 omite los FVG que ya dibuja #14b: oculto si TODAS las capas de la lista están encendidas
+  return !!(it.oculta_con && it.oculta_con.every(function(n){ return prims[n] && prims[n].visible; }));
+}
+var PATRONES = {};
+function patronRayas(ctx, color){          // rayas diagonales a 45° (canvas + createPattern), una por color
+  if (!PATRONES[color]){
+    var c = document.createElement("canvas"); c.width = c.height = 8;
+    var g = c.getContext("2d"); g.strokeStyle = color; g.lineWidth = 1.2;
+    g.beginPath(); g.moveTo(0, 8); g.lineTo(8, 0); g.moveTo(-2, 2); g.lineTo(2, -2); g.moveTo(6, 10); g.lineTo(10, 6); g.stroke();
+    PATRONES[color] = ctx.createPattern(c, "repeat");
+  }
+  return PATRONES[color];
+}
 function trazar(ctx, it, color, w, dash){
   ctx.strokeStyle = color; ctx.lineWidth = w; ctx.setLineDash(dash || []);
 }
@@ -1526,6 +1568,7 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
   var descartados = pasada === 1 ? descartarChoques(ctx, this.items, W) : new Set();
   this.items.forEach(function(it){
     if (it.si && !(prims[it.si] && prims[it.si].visible)) return;      // elemento que depende de otra capa (#14b → #23)
+    if (ocultoPorOtras(it)) return;
     var k = it.k;
     if (k === "r"){
       var x0 = xi(it.i0), x1 = it.i1 === null ? W : xi(it.i1), ya = yp(it.y1), yb = yp(it.y0);
@@ -1533,7 +1576,9 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
       if (pasada === 0){
         if (x1 < 0 || x0 > W) return;
         var xa = Math.max(x0, -2), xb = Math.min(x1, W + 2);
+        if (it.min_w && x1 - x0 < it.min_w){ x1 = x0 + it.min_w; xb = Math.min(x1, W + 2); }   // ancho mínimo visible
         if (it.relleno){ ctx.fillStyle = it.relleno; ctx.fillRect(xa, ya, xb - xa, yb - ya); }
+        if (it.patron){ ctx.fillStyle = patronRayas(ctx, it.patron); ctx.fillRect(xa, ya, xb - xa, yb - ya); }
         if (it.linea){ trazar(ctx, it, it.linea, it.w, it.dash); ctx.strokeRect(x0, ya, x1 - x0, yb - ya); }
       } else if (it.flecha){
         var color = it.linea || it.relleno || "#fff";
@@ -1624,7 +1669,7 @@ function buscar(mx, my){
   Object.keys(prims).forEach(function(num){
     var p = prims[num]; if (!p.visible) return;
     p.capa.items.forEach(function(it){
-      if (!it.tip || (it.si && !(prims[it.si] && prims[it.si].visible))) return;
+      if (!it.tip || (it.si && !(prims[it.si] && prims[it.si].visible)) || ocultoPorOtras(it)) return;
       var prio, area = 0;
       if (it.k === "m"){
         if (it.min_sp > sp) return;
@@ -1735,6 +1780,7 @@ function construirPanel(){
       var inp = f.querySelector("input"); inp.disabled = bloqueada(c);
       f.querySelector(".nom").textContent = "#" + c.num + " · " + c.nombre +
         (c.pendiente ? " — pendiente" : c.solo_m15 ? " — solo M15" : " (" + (c.resumen || c.cuantos) + ")");
+      if (c.nota) f.title = c.nota;
       inp.addEventListener("change", function(e){ fijarCapa(c.num, e.target.checked); });
       f.addEventListener("dblclick", function(e){             // doble clic = aislar; otra vez = estado por defecto
         e.preventDefault(); if (bloqueada(c)) return;

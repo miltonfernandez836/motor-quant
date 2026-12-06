@@ -719,7 +719,23 @@ def test_14b_solo_ob_con_fvg_ligado_juntos_y_dependientes_de_la_23(mundo, datos)
     assert capa["cuantos"] == len(ligadas_vivas) + len(ligadas_term) > 0
     rects = [it for it in capa["items"] if it["k"] == "r"]
     assert len(rects) == 2 * capa["cuantos"]                         # un OB y un FVG por cada zona
-    assert sum(1 for it in capa["items"] if it["k"] == "l") == capa["cuantos"]   # la línea que los conecta
+    assert not any(it["k"] == "l" for it in capa["items"])                         # sin línea conectora
+    # amarillo (#ffd600); el FVG lleva relleno rayado y el OB, relleno suave de alpha 0.14
+    obs = [it for it in rects if not it.get("patron")]
+    fvgs = [it for it in rects if it.get("patron")]
+    assert len(obs) == len(fvgs) == capa["cuantos"]
+    assert all(it["relleno"] == "rgba(255,214,0,0.14)" and it["linea"] == "rgba(255,214,0,0.95)" for it in obs)
+    assert all(it["patron"].startswith("rgba(255,214,0,") and it["relleno"] is None and it["min_w"] == 8 for it in fvgs)
+    assert all(it["dash"] is None for it in obs if not it.get("si")) and all(it["dash"] for it in obs if it.get("si"))
+    etiquetas = [it["txt"] for it in capa["items"] if it["k"] == "t"]
+    assert len(etiquetas) == capa["cuantos"] and all(re.fullmatch(r"\d+ · (EXT|DEC) \+ FVG", x) for x in etiquetas)
+    assert all(it["pos"] == "l" for it in capa["items"] if it["k"] == "t")        # a la izquierda del OB
+    estados = {e["idx"]: e["estado"] for e in mundo[2]["fvg"]}
+    ligadas = [z for z in res["zonas"] if z["fvg"] is not None]
+    trazos = {estados[z["fvg"]["idx"]] for z in ligadas}
+    assert {"fresca": "0.95)", "parcial": "0.65)", "rellena": "0.4)"}.keys() >= trazos
+    por_estado = {"fresca": "0.95)", "parcial": "0.65)", "rellena": "0.4)"}
+    assert {it["linea"].rsplit(",", 1)[1] for it in fvgs} <= set(por_estado.values())
     propios = [it for it in capa["items"] if not it.get("si")]
     assert len(propios) == 3 * len(ligadas_vivas)                    # vivos: siempre visibles
     assert all(it["si"] == "23" for it in capa["items"] if it.get("si"))
@@ -842,3 +858,23 @@ def test_35e_figuras_dibuja_contorno_cuello_nombre_y_marca_completa(completo):
         cuellos = [it for it in capa["items"] if it["k"] == "l" and it["dash"]]
         assert len(cuellos) == capa["cuantos"]
         assert all(it["txt"] == "completa" for it in capa["items"] if it["k"] == "m")
+
+
+def test_14_omite_los_fvg_que_dibuja_14b_y_trae_su_nota(mundo, datos, completo):
+    pagina = visor.pagina(completo)
+    assert "createPattern" in pagina and "ocultoPorOtras" in pagina and "it.min_w" in pagina
+    res = mundo[1]["M15"]
+    c14, c14b = _capa_lw(datos, "14"), _capa_lw(datos, "14b")
+    assert c14["nota"] == ("azul = alcista, naranja = bajista; más fuerte = fresco, más tenue = parcial; "
+                           "borde claro = ligado a un OB")
+    vivas = {id(z) for _, z in visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]}
+    en_vivas = {z["fvg"]["idx"] for z in res["zonas"] if z["fvg"] is not None and id(z) in vivas}
+    ocultos = [it for it in c14["items"] if it["k"] == "r" and it.get("oculta_con")]
+    assert ocultos and all(it["oculta_con"] in (["14b"], ["14b", "23"]) for it in ocultos)
+    # el JS oculta un elemento de #14 solo cuando todas sus capas «oculta_con» están encendidas, y pinta las rayas
+    # solo cuentan los FVG vigentes de #14 y que #14b dibuja; los de OB vivos dependen solo de #14b
+    solo_14b = [it for it in ocultos if it["oculta_con"] == ["14b"]]
+    assert len(solo_14b) <= len(en_vivas)
+    # las cajas de #14 no repetidas son las que quedan a la vista con #14b encendida
+    visibles_con_14b = [it for it in c14["items"] if it["k"] == "r" and not it.get("oculta_con")]
+    assert len(visibles_con_14b) + len(ocultos) == len([it for it in c14["items"] if it["k"] == "r"])
