@@ -20,13 +20,12 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 from datos_smc import _peticion_con_reintentos  # noqa: E402
 from smc_nucleo import CONFIG  # noqa: E402
+from smc_visor import REGLA_TF, VELAS_POR_TF, derivar  # noqa: E402,F401  (compartido con el Lite)
 
 GRAN_M15 = 900
 MESES = 12
 PAGINA = 5000                      # lo que se pide; Deriv entrega como máximo 1000 por petición
 DIR_DATOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "datos")
-VELAS_POR_TF = {"H1": 4, "H4": 16, "D1": 96}          # velas M15 de un bucket completo
-REGLA_TF = {"H1": "1h", "H4": "4h", "D1": "1D"}
 
 
 def ruta_cache(simbolo):
@@ -106,16 +105,6 @@ async def actualizar(simbolo, red=None):
     cache = cache[cache.index >= pd.Timestamp(inicio, unit="s", tz="UTC")]
     guardar(simbolo, cache)
     return cache
-
-
-def derivar(df_m15, tf):
-    """H1, H4 o D1 (UTC; D1 desde las 00:00 UTC) a partir de M15. Solo buckets completos:
-    se descartan los que tienen velas M15 faltantes y el último si aún no ha cerrado."""
-    r = df_m15.resample(REGLA_TF[tf]).agg({"open": "first", "high": "max", "low": "min", "close": "last"})
-    n = df_m15["close"].resample(REGLA_TF[tf]).count()
-    r = r[n == VELAS_POR_TF[tf]]
-    r.index.name = "datetime"
-    return r
 
 
 def principal():

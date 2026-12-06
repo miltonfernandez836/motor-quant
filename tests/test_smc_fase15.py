@@ -1,4 +1,4 @@
-"""Tests de la Fase 1.5: R1 por ventana, contra sesgo + orden, TR de trabajo, zonas fuera del eje.
+"""Tests de la Fase 1.5: R1 por ventana, contra sesgo + orden, TR de trabajo y posición, zonas fuera del eje.
 
 Reutiliza los escenarios armados a mano de test_smc_nucleo.py.
 """
@@ -100,36 +100,37 @@ def test_analizar_marca_contra_sesgo_con_los_sesgos_de_h1_y_h4():
 # ---------------------------------------------------------------------------
 # TR de trabajo (último establecido) vs TR en formación
 # ---------------------------------------------------------------------------
-def test_tr_de_trabajo_es_el_ultimo_establecido_y_el_actual_esta_en_formacion():
+def test_tr_de_trabajo_es_el_ultimo_establecido_y_sin_cdc_el_actual_esta_en_formacion():
     r = smc.detectar(velas(BASE_IMPULSO), "M15", CFG)
     assert r["tr_trabajo"] is None                   # aún ningún CDC: no hay TR establecido
     assert r["tr_formacion"]["dir"] == 1 and r["tr_formacion"]["estado"] == "en_formacion"
 
     r = smc.detectar(velas(CON_CDC), "M15", CFG)
-    tw, tf = r["tr_trabajo"], r["tr_formacion"]
-    assert (tw["dir"], tw["bajo"], tw["alto"], tw["estado"]) == (1, 22.0, 51.0, "establecido")
-    assert tf["dir"] == -1 and tf["estado"] == "en_formacion"
+    tw = r["tr_trabajo"]                             # el que abre el CDC, que además es el vigente
+    assert (tw["dir"], tw["bajo"], tw["alto"], tw["estado"]) == (-1, 18.0, 51.0, "establecido")
+    assert r["tr_formacion"] is None
 
 
-def test_pos_tr_se_calcula_sobre_el_tr_de_trabajo_y_no_sobre_el_que_se_forma():
+def test_analizar_conserva_la_posicion_de_cada_zona_en_su_propio_tr():
     df = velas(CON_CDC)
     r = smc.analizar({"M15": df, "H1": df, "H4": df}, CFG)["M15"]
     for z in r["zonas"]:
-        assert z["pos_tr"] == pytest.approx(smc.posicion_en_tr(z["medio"], r["tr_trabajo"]))
-    compra = next(z for z in r["zonas"] if z["dir"] == "COMPRA")   # medio 26.4 dentro del TR 22-51
-    assert compra["pos_tr"] == pytest.approx((26.4 - 22) / (51 - 22) * 100)
+        assert z["pos_tr"] == pytest.approx(smc.posicion_en_tr(z["medio"], z["tr_nac"]))
+    compra = next(z for z in r["zonas"] if z["dir"] == "COMPRA")   # TR 22-50 al nacer, no el de trabajo 22-51
+    assert compra["pos_tr"] == pytest.approx((26.4 - 22) / (50 - 22) * 100)
+    # sin ningún TR establecido la zona igualmente tiene posición: usa el TR de su nacimiento
     base = velas(BASE_IMPULSO)
-    sin_tr = smc.analizar({"M15": base, "H1": base, "H4": base}, CFG)["M15"]["zonas"][0]
-    assert sin_tr["pos_tr"] is None
+    res = smc.analizar({"M15": base, "H1": base, "H4": base}, CFG)["M15"]
+    assert res["tr_trabajo"] is None and res["zonas"][0]["etiqueta_pd"] == "descuento"
 
 
 def test_clasificar_premium_descuento():
-    assert smc.clasificar_pd(None) == "sin TR de trabajo"
-    assert smc.clasificar_pd(30.0) == "descuento 30% del TR"
-    assert smc.clasificar_pd(50.0) == "premium 50% del TR"
-    assert smc.clasificar_pd(80.0) == "premium 80% del TR"
-    assert smc.clasificar_pd(-5.0) == "fuera del TR de trabajo"
-    assert smc.clasificar_pd(140.0) == "fuera del TR de trabajo"
+    assert smc.clasificar_pd(None) == "sin TR"
+    assert smc.clasificar_pd(30.0) == "descuento"
+    assert smc.clasificar_pd(50.0) == "premium"
+    assert smc.clasificar_pd(80.0) == "premium"
+    assert smc.clasificar_pd(-5.0) == "fuera TR"
+    assert smc.clasificar_pd(140.0) == "fuera TR"
 
 
 # ---------------------------------------------------------------------------

@@ -29,7 +29,8 @@ jobs:
         PYTHONUNBUFFERED: "1"
       run: |
         fallos=0
-        for script in reporte_v75.py reporte_boom500.py reporte_boom1000.py; do
+        # reporte_v75.py y reporte_boom1000.py en pausa: se reactivan añadiéndolos a esta lista
+        for script in reporte_boom500.py; do
           echo "=== $script ==="
           python "$script" || fallos=$((fallos+1))
         done

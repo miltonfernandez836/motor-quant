@@ -9,7 +9,6 @@ import sys
 import time
 
 import pandas as pd
-import plotly.graph_objects as go
 import pytest
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,6 +31,17 @@ def dfs_sinteticos():
     return dfs
 
 
+def datos_falsos():
+    """Lo que devuelve descargar_m15_derivado: ({M15, H1, H4, D1}, M15 completo)."""
+    m15 = serie_aleatoria(5000, seed=3)
+    m15.index.name = "datetime"
+    return D.derivar_datos(m15), m15
+
+
+async def png_falso(ruta_html, ruta_png, timeout_s, *a, **k):
+    open(ruta_png, "wb").write(b"x")
+
+
 # ---------------------------------------------------------------------------
 # Tiempos de producción en CONFIG
 # ---------------------------------------------------------------------------
@@ -50,13 +60,19 @@ def test_modo_largo_conserva_los_8_reintentos():
     assert rep.perfil_de_red(smc.CONFIG, rep.leer_argumentos([])) is smc.CONFIG["RED"]
 
 
-def test_workflow_con_timeouts_y_mismas_librerias_que_bot_diario():
+def test_workflows_lite_con_playwright_timeouts_y_solo_boom500_por_defecto():
     smc_yml = open(os.path.join(RAIZ, ".github", "workflows", "bot_smc.yml"), encoding="utf-8").read()
     diario = open(os.path.join(RAIZ, ".github", "workflows", "bot_diario.yml"), encoding="utf-8").read()
-    assert "timeout-minutes: 15" in smc_yml and smc_yml.count("timeout-minutes: 4") == 3   # job y un paso por activo
-    linea = 'pip install websockets pandas numpy "plotly<6" requests kaleido==0.2.1'
-    assert linea in smc_yml and linea in diario
-    assert "schedule:" not in smc_yml
+    assert "timeout-minutes: 10" in smc_yml and smc_yml.count("timeout-minutes: 5") == 3   # job y un paso por activo
+    assert "python -m playwright install --with-deps chromium" in smc_yml
+    assert "kaleido" not in smc_yml and "plotly" not in smc_yml and "SMC_CAPAS" not in smc_yml
+    assert "default: BOOM500" in smc_yml and "schedule:" not in smc_yml
+    assert "inputs.simbolo == '' ||" in smc_yml.split("Reporte SMC BOOM500")[1].split("Reporte SMC BOOM1000")[0]
+    for activo in ("BOOM1000", "V75"):                                   # solo si se eligen a mano
+        paso = smc_yml.split(f"Reporte SMC {activo}")[1]
+        assert "inputs.simbolo == ''" not in paso.split("run:")[0]
+    assert "for script in reporte_boom500.py; do" in diario and "reporte_v75.py reporte" not in diario
+    assert 'kaleido==0.2.1' in diario                                      # el bot diario antiguo no cambia sus librerías
 
 
 def test_gitignore_excluye_salidas_y_cache():
@@ -179,29 +195,29 @@ def args_prod(*extra):
 
 def test_si_falla_la_descarga_avisa_con_el_tf_y_sale_con_1(monkeypatch, telegram):
     async def falla(*a, **k):
-        raise D.ErrorDescarga("BOOM500", "H4", RuntimeError("sin respuesta tras 4 intentos"))
-    monkeypatch.setattr(rep, "descargar_todo", falla)
+        raise D.ErrorDescarga("BOOM500", "M15", RuntimeError("sin respuesta tras 4 intentos"))
+    monkeypatch.setattr(rep, "descargar_m15_derivado", falla)
     assert rep.correr(args_prod()) == 1
     assert [m for m, _ in telegram] == ["sendMessage"]
     texto = telegram[0][1]["text"]
     assert telegram[0][1]["chat_id"] == "CHAT9"
-    assert "falló" in texto and "H4" in texto and "sin respuesta" in texto and len(texto) <= 400
+    assert "falló" in texto and "M15" in texto and "sin respuesta" in texto and len(texto) <= 400
 
 
 def test_si_hay_timeout_avisa_en_que_tf_estaba(monkeypatch, telegram):
     async def lenta(simbolo, red=None, progreso=None):
-        progreso["tf_actual"] = "D1"
+        progreso["tf_actual"] = "M15"
         await asyncio.sleep(10)
-    monkeypatch.setattr(rep, "descargar_todo", lenta)
+    monkeypatch.setattr(rep, "descargar_m15_derivado", lenta)
     assert rep.correr(args_prod(), timeout=0.2) == 1
     texto = telegram[0][1]["text"]
-    assert "timeout" in texto and "D1" in texto
+    assert "timeout" in texto and "M15" in texto
 
 
 def test_un_error_inesperado_tambien_avisa_y_oculta_el_token(monkeypatch, telegram):
     async def rota(*a, **k):
         raise ValueError("fallo en https://api.telegram.org/botTOK123/sendPhoto")
-    monkeypatch.setattr(rep, "descargar_todo", rota)
+    monkeypatch.setattr(rep, "descargar_m15_derivado", rota)
     assert rep.correr(args_prod()) == 1
     texto = telegram[0][1]["text"]
     assert "inesperado" in texto and "ValueError" in texto
@@ -210,21 +226,21 @@ def test_un_error_inesperado_tambien_avisa_y_oculta_el_token(monkeypatch, telegr
 
 def test_fallo_al_generar_el_png_avisa(monkeypatch, telegram):
     async def datos(*a, **k):
-        return dfs_sinteticos()
+        return datos_falsos()
 
-    def sin_kaleido(self, *a, **k):
-        raise RuntimeError("kaleido no instalado")
-    monkeypatch.setattr(rep, "descargar_todo", datos)
-    monkeypatch.setattr(go.Figure, "write_image", sin_kaleido)
+    async def sin_chromium(*a, **k):
+        raise rep.ErrorReporte("no se pudo generar el PNG (¿playwright / chromium?): sin chromium")
+    monkeypatch.setattr(rep, "descargar_m15_derivado", datos)
+    monkeypatch.setattr(rep, "capturar_png", sin_chromium)
     assert rep.correr(args_prod()) == 1
     assert [m for m, _ in telegram] == ["sendMessage"] and "PNG" in telegram[0][1]["text"]
 
 
 def test_si_telegram_rechaza_el_reporte_intenta_avisar_y_sale_con_1(monkeypatch, telegram):
     async def datos(*a, **k):
-        return dfs_sinteticos()
-    monkeypatch.setattr(rep, "descargar_todo", datos)
-    monkeypatch.setattr(go.Figure, "write_image", lambda self, ruta, *a, **k: open(ruta, "wb").write(b"x"))
+        return datos_falsos()
+    monkeypatch.setattr(rep, "descargar_m15_derivado", datos)
+    monkeypatch.setattr(rep, "capturar_png", png_falso)
     monkeypatch.setattr(rep, "enviar_telegram", lambda *a, **k: False)
     assert rep.correr(args_prod()) == 1
     assert "rechazó" in telegram[0][1]["text"]
@@ -239,20 +255,20 @@ def test_sin_credenciales_falla_con_1_y_no_intenta_enviar(monkeypatch, telegram)
 def test_dry_run_no_avisa_a_telegram_aunque_falle(monkeypatch, telegram):
     async def falla(*a, **k):
         raise D.ErrorDescarga("BOOM500", "M15", RuntimeError("x"))
-    monkeypatch.setattr(rep, "descargar_todo", falla)
+    monkeypatch.setattr(rep, "descargar_m15_derivado", falla)
     assert rep.correr(args_prod("--dry-run")) == 1
     assert telegram == []
 
 
 def test_camino_feliz_devuelve_0_y_no_manda_avisos_de_error(monkeypatch, telegram):
     async def datos(*a, **k):
-        return dfs_sinteticos()
-    monkeypatch.setattr(rep, "descargar_todo", datos)
-    monkeypatch.setattr(go.Figure, "write_image", lambda self, ruta, *a, **k: open(ruta, "wb").write(b"x"))
+        return datos_falsos()
+    monkeypatch.setattr(rep, "descargar_m15_derivado", datos)
+    monkeypatch.setattr(rep, "capturar_png", png_falso)
     enviados = []
-    monkeypatch.setattr(rep, "enviar_telegram", lambda *a, **k: enviados.append(a[3]) or True)
+    monkeypatch.setattr(rep, "enviar_telegram", lambda *a, **k: enviados.append(a) or True)
     assert rep.correr(args_prod()) == 0
-    assert telegram == [] and len(enviados) == 1 and rep.FIN_MENSAJE in enviados[0]
+    assert telegram == [] and len(enviados) == 1 and len(enviados[0]) == 3      # (token, chat, png): sin pie de foto
 
 
 # ---------------------------------------------------------------------------
@@ -286,9 +302,9 @@ def test_dry_run_guarda_la_descarga_y_la_reutiliza(monkeypatch, telegram, tmp_pa
 
     async def datos(*a, **k):
         descargas.append(1)
-        return dfs_sinteticos()
-    monkeypatch.setattr(rep, "descargar_todo", datos)
-    monkeypatch.setattr(go.Figure, "write_image", lambda self, ruta, *a, **k: open(ruta, "wb").write(b"x"))
+        return datos_falsos()
+    monkeypatch.setattr(rep, "descargar_m15_derivado", datos)
+    monkeypatch.setattr(rep, "capturar_png", png_falso)
     assert rep.correr(args_prod("--dry-run")) == 0
     assert len(descargas) == 1 and os.path.exists(tmp_path / ".cache_smc" / "BOOM500_meta.json")
     assert rep.correr(args_prod("--dry-run")) == 0
@@ -302,9 +318,9 @@ def test_dry_run_descarta_la_cache_de_mas_de_1_hora(monkeypatch, telegram, tmp_p
 
     async def datos(*a, **k):
         descargas.append(1)
-        return dfs_sinteticos()
-    monkeypatch.setattr(rep, "descargar_todo", datos)
-    monkeypatch.setattr(go.Figure, "write_image", lambda self, ruta, *a, **k: open(ruta, "wb").write(b"x"))
+        return datos_falsos()
+    monkeypatch.setattr(rep, "descargar_m15_derivado", datos)
+    monkeypatch.setattr(rep, "capturar_png", png_falso)
     rep.correr(args_prod("--dry-run"))
     meta = tmp_path / ".cache_smc" / "BOOM500_meta.json"
     m = json.loads(meta.read_text())
@@ -315,14 +331,14 @@ def test_dry_run_descarta_la_cache_de_mas_de_1_hora(monkeypatch, telegram, tmp_p
 
 
 def test_produccion_nunca_lee_ni_escribe_la_cache(monkeypatch, telegram, tmp_path):
-    D.guardar_cache("BOOM500", dfs_sinteticos())               # caché fresca disponible...
+    D.guardar_cache("BOOM500", {"M15": datos_falsos()[1]})               # caché fresca disponible...
     descargas = []
 
     async def datos(*a, **k):
         descargas.append(1)
-        return dfs_sinteticos()
-    monkeypatch.setattr(rep, "descargar_todo", datos)
-    monkeypatch.setattr(go.Figure, "write_image", lambda self, ruta, *a, **k: open(ruta, "wb").write(b"x"))
+        return datos_falsos()
+    monkeypatch.setattr(rep, "descargar_m15_derivado", datos)
+    monkeypatch.setattr(rep, "capturar_png", png_falso)
     monkeypatch.setattr(rep, "enviar_telegram", lambda *a, **k: True)
     antes = os.path.getmtime(tmp_path / ".cache_smc" / "BOOM500_meta.json")
     assert rep.correr(args_prod()) == 0

@@ -11,6 +11,8 @@ Registra las zonas M15 en laboratorio/datos/zonas_{simbolo}.csv (una fila por zo
   - las que siguen vivas se agregan al terminar el replay con estado_final = viva.
 El avance (último instante procesado y zonas en seguimiento) se guarda en
 laboratorio/datos/replay_{simbolo}_estado.json: si la corrida se interrumpe, al relanzarla continúa de ahí.
+Si las reglas del núcleo cambiaron desde ese avance (smc.VERSION_REGLAS), no se reanuda: hay que apartar antes
+el CSV y el estado anteriores.
 
 Los instantes de velas (t_fresca, t_primer_toque) son la hora de APERTURA de la vela M15, en UTC.
 """
@@ -35,7 +37,8 @@ DURACION = {"H1": pd.Timedelta(hours=1), "H4": pd.Timedelta(hours=4), "D1": pd.T
 VELA = pd.Timedelta(minutes=15)
 HORA = pd.Timedelta(hours=1)
 CADA_CHECKPOINT = 100                                           # pasos entre guardados del avance
-CAMPOS_FOTO = ["r1", "r2", "r3", "r4", "puntaje", "sesgo_h1", "sesgo_h4", "pos_tr", "tamano_atr", "atr", "hora"]
+CAMPOS_FOTO = ["r1", "r2", "r3", "r4", "puntaje", "sesgo_h1", "sesgo_h4", "pos_tr", "tamano_atr", "atr", "hora",
+               "rsi_ob", "rsi_extremo", "div_rsi", "fvg", "prof_pct"]
 COLUMNAS = (["zona_id", "tipo", "direccion", "bajo", "alto", "t_fresca", "t_primer_toque", "estado_final"]
             + [f"ap_{c}" for c in CAMPOS_FOTO] + [f"pt_{c}" for c in CAMPOS_FOTO])
 FIN = {"mitigada", "invalidada", "vencida"}
@@ -96,7 +99,10 @@ def foto(z, res, t_fin):
     return {"r1": int(z["r1"]), "r2": int(z["r2"]), "r3": int(z["r3"]), "r4": int(z["estado"] != "mitigada"),
             "puntaje": int(z["puntaje"]), "sesgo_h1": z["sesgo_h1"], "sesgo_h4": z["sesgo_h4"],
             "pos_tr": "sin_tr" if pos is None else ("fuera" if pos < 0 or pos > 100 else round(float(pos), 1)),
-            "tamano_atr": round((z["alto"] - z["bajo"]) / atr, 3), "atr": round(atr, 3), "hora": int(t_fin.hour)}
+            "tamano_atr": round((z["alto"] - z["bajo"]) / atr, 3), "atr": round(atr, 3), "hora": int(t_fin.hour),
+            "rsi_ob": "" if z["rsi_ob"] is None else round(z["rsi_ob"], 1), "rsi_extremo": int(z["rsi_extremo"]),
+            "div_rsi": int(z["div_rsi"]), "fvg": int(z["fvg"] is not None),
+            "prof_pct": "" if z["prof_pct"] is None else round(z["prof_pct"], 1)}
 
 
 def estado_simple(estado):
@@ -165,8 +171,8 @@ def escribir_filas(simbolo, registros):
 def guardar_estado(simbolo, k, seguimiento, cerradas, descartadas):
     tmp = ruta_estado(simbolo) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"k": int(k), "seguimiento": seguimiento, "cerradas": sorted(cerradas),
-                   "descartadas": sorted(descartadas)}, f)
+        json.dump({"version_reglas": smc.VERSION_REGLAS, "k": int(k), "seguimiento": seguimiento,
+                   "cerradas": sorted(cerradas), "descartadas": sorted(descartadas)}, f)
     os.replace(tmp, ruta_estado(simbolo))
 
 
@@ -178,6 +184,11 @@ def replay(simbolo):
     if os.path.exists(ruta_estado(simbolo)) and os.path.exists(ruta_csv(simbolo)):
         with open(ruta_estado(simbolo), encoding="utf-8") as f:
             est = json.load(f)
+        if est.get("version_reglas") != smc.VERSION_REGLAS:
+            raise SystemExit(
+                f"El avance guardado es de otras reglas (versión {est.get('version_reglas', 'anterior')}; "
+                f"actual {smc.VERSION_REGLAS}) y no se puede mezclar.\nMueve o renombra estos DOS archivos y "
+                f"vuelve a ejecutar (el replay empezará de cero):\n  {ruta_csv(simbolo)}\n  {ruta_estado(simbolo)}")
         seguimiento, cerradas, descartadas = est["seguimiento"], set(est["cerradas"]), set(est["descartadas"])
         ks = ks[ks > est["k"]]
         print(f"↻ Reanudando tras la vela {m15.index[est['k']]} ({len(cerradas)} zonas cerradas, "
@@ -210,6 +221,8 @@ def firma_zonas(res):
     ix = m["index"]
     return sorted((f"{z['tipo']}-{ix[z['idx_ob']]}", z["dir"], z["bajo"], z["alto"], z["estado"], z["r1"], z["r2"],
                    z["r3"], z["puntaje"], z["sesgo_h1"], z["sesgo_h4"], z["pos_tr"],
+                   (z["tr_nac"]["bajo"], z["tr_nac"]["alto"]), z["rsi_ob"], z["rsi_extremo"], z["div_rsi"],
+                   None if z["fvg"] is None else str(ix[z["fvg"]["idx"]]), z["prof_pct"],
                    None if z["primer_toque"] is None else str(ix[z["primer_toque"]]),
                    tuple((str(ix[i]), e) for i, e in z["historial"])) for z in m["zonas"])
 
