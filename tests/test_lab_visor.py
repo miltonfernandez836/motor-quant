@@ -714,8 +714,10 @@ def test_14b_solo_ob_con_fvg_ligado_juntos_y_dependientes_de_la_23(mundo, datos)
     assert not capa["por_defecto"] and not capa["pendiente"]
     vivas = visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]
     terminadas = [z for z in res["zonas"] if z["estado"] in ("mitigada", "invalidada", "vencida")]
-    ligadas_vivas = [z for _, z in vivas if z["fvg"] is not None]
-    ligadas_term = [z for z in terminadas if z["fvg"] is not None]
+    cerca = lambda z: z["fvg"] is not None and visor.separacion_ob_fvg(z) <= visor.CONFIG_VISOR[
+        "OB_FVG_SEPARACION_ATR"] * z["atr"]
+    ligadas_vivas = [z for _, z in vivas if cerca(z)]
+    ligadas_term = [z for z in terminadas if cerca(z)]
     assert capa["cuantos"] == len(ligadas_vivas) + len(ligadas_term) > 0
     rects = [it for it in capa["items"] if it["k"] == "r"]
     assert len(rects) == 2 * capa["cuantos"]                         # un OB y un FVG por cada zona
@@ -725,7 +727,8 @@ def test_14b_solo_ob_con_fvg_ligado_juntos_y_dependientes_de_la_23(mundo, datos)
     fvgs = [it for it in rects if it.get("patron")]
     assert len(obs) == len(fvgs) == capa["cuantos"]
     assert all(it["relleno"] == "rgba(255,214,0,0.14)" and it["linea"] == "rgba(255,214,0,0.95)" for it in obs)
-    assert all(it["patron"].startswith("rgba(255,214,0,") and it["relleno"] is None and it["min_w"] == 8 for it in fvgs)
+    assert all(it["patron"].startswith("rgba(255,214,0,") and it["relleno"] is None and it["min_w"] == 10 for it in fvgs)
+    assert all(it["min_h"] == 4 for it in obs) and all("separación OB–FVG" in it["tip"] for it in rects)
     assert all(it["dash"] is None for it in obs if not it.get("si")) and all(it["dash"] for it in obs if it.get("si"))
     etiquetas = [it["txt"] for it in capa["items"] if it["k"] == "t"]
     assert len(etiquetas) == capa["cuantos"] and all(re.fullmatch(r"\d+ · (EXT|DEC) \+ FVG", x) for x in etiquetas)
@@ -878,3 +881,46 @@ def test_14_omite_los_fvg_que_dibuja_14b_y_trae_su_nota(mundo, datos, completo):
     # las cajas de #14 no repetidas son las que quedan a la vista con #14b encendida
     visibles_con_14b = [it for it in c14["items"] if it["k"] == "r" and not it.get("oculta_con")]
     assert len(visibles_con_14b) + len(ocultos) == len([it for it in c14["items"] if it["k"] == "r"])
+
+
+def _vista_falsa(zonas, fvgs):
+    from types import SimpleNamespace
+    return SimpleNamespace(elementos={"fvg": fvgs}, vivas=[(i + 1, z) for i, z in enumerate(zonas)], terminadas=[])
+
+
+def _zona(signo, bajo, alto, fvg):
+    return {"signo": signo, "bajo": bajo, "alto": alto, "atr": 10.0, "fvg": fvg, "historial": [(0, "fresca")]}
+
+
+def test_14b_solo_liga_ob_y_fvg_separados_a_lo_sumo_0_5_atr_de_la_zona():
+    assert visor.CONFIG_VISOR["OB_FVG_SEPARACION_ATR"] == 0.5
+    casos = [  # (signo, ob bajo-alto, fvg bajo-alto, ¿cumple?)
+        (1, (90, 100), (102, 110), True),        # separación 2 pts = 0.2 ATR
+        (1, (90, 100), (108, 115), False),       # 8 pts = 0.8 ATR
+        (1, (90, 100), (95, 105), True),         # solapados: separación negativa
+        (1, (90, 100), (105, 112), True),        # justo 0.5 ATR
+        (-1, (110, 120), (100, 108), True),      # venta: ob.bajo − fvg.alto = 2 → 0.2 ATR
+        (-1, (110, 120), (90, 102), False),      # 8 pts → 0.8 ATR
+        (-1, (110, 120), (112, 125), True),      # solapados
+    ]
+    for signo, (ob_b, ob_a), (f_b, f_a), cumple in casos:
+        z = _zona(signo, ob_b, ob_a, {"idx": 7, "bajo": f_b, "alto": f_a})
+        e = {"idx": 7, "bajo": f_b, "alto": f_a, "estado": "fresca"}
+        pares = visor.pares_ob_fvg(_vista_falsa([z], [e]))
+        assert bool(pares) == cumple, (signo, ob_b, ob_a, f_b, f_a)
+        if cumple:
+            n, zz, ee, pts, atr, viva = pares[0]
+            assert pts == pytest.approx(visor.separacion_ob_fvg(z)) and atr == pytest.approx(pts / 10) and viva
+    # sin vínculo temporal del núcleo (z["fvg"] None) tampoco hay par, aunque estén pegados
+    assert visor.pares_ob_fvg(_vista_falsa([_zona(1, 90, 100, None)], [{"idx": 7, "bajo": 101, "alto": 105}])) == []
+
+
+def test_14b_cuenta_solo_los_pares_filtrados_y_los_ob_alejados_siguen_en_12_y_13(mundo, completo):
+    for tf in ("M15", "H1", "H4"):
+        d = completo["tfs"][tf]
+        capa = {c["num"]: c for c in d["capas"]}
+        v = visor.Vista(mundo[0], mundo[1], mundo[2] if tf == "M15" else {"fvg": visor.smc.capa_fvg(
+            mundo[0][tf], mundo[1][tf]["atr"], 0.3)}, len(mundo[0][tf]), 4, 0, tf)
+        con_fvg = [z for _, z in v.vivas + v.terminadas if z["fvg"] is not None]
+        assert capa["14b"]["cuantos"] == len(visor.pares_ob_fvg(v)) <= len(con_fvg)
+        assert capa["12"]["cuantos"] + capa["13"]["cuantos"] == len(v.vivas)             # #12/#13 no cambian

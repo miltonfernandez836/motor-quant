@@ -47,6 +47,7 @@ CONFIG_VISOR = {
     "VELAS_INICIALES_TF": {"M15": 400, "H1": 300, "H4": 200},   # vista inicial del HTML por temporalidad
     "CDC_ULTIMOS": 4,            # fila 8   (con --max-capa 0 se dibujan todos)
     "STRONG_WEAK_ULTIMOS": 6,    # fila 5   (con --max-capa 0 se dibujan todos)
+    "OB_FVG_SEPARACION_ATR": 0.5,  # #14b: separación máxima OB–FVG en ATR de la zona [calibrar]
     "RESPETO_ATR": 1.0,          # #23: alejamiento (en ATR de la zona) que da por respetada una zona [calibrar]
     "TIMEOUT_PNG_S": 120,
     "DIAS_DESCARGA": 64,         # cuánto se baja como máximo (la ventana de 52 días con margen)
@@ -650,12 +651,12 @@ class Primitivas:
         return f"#{self.num} · {texto}"
 
     def rect(self, i0, i1, bajo, alto, relleno=None, linea=None, ancho=1.0, dash=None, tip=None, flecha=None,
-             patron=None, min_w=0, oculta_con=None):
+             patron=None, min_w=0, oculta_con=None, min_h=0):
         """patron: color rgba de las rayas diagonales a 45° (relleno de canvas con createPattern); min_w: ancho mínimo
         en px de la caja; oculta_con: lista de capas que, encendidas TODAS a la vez, ocultan este elemento."""
         self.items.append({"k": "r", "i0": int(i0), "i1": None if i1 is None else int(i1), "y0": float(bajo),
                            "y1": float(alto), "relleno": relleno, "linea": linea, "w": ancho, "dash": dash,
-                           "tip": tip, "flecha": flecha, "patron": patron, "min_w": min_w, "oculta_con": oculta_con})
+                           "tip": tip, "flecha": flecha, "patron": patron, "min_w": min_w, "oculta_con": oculta_con, "min_h": min_h})
 
     def centro(self, i0, i1, y, txt, color, tam=18, min_ancho=20):
         """Símbolo grande centrado en el recuadro [i0, i1] (i1 None = borde derecho) a la altura y; el JS lo centra
@@ -899,9 +900,34 @@ def fin_fvg(e, h, l):
     return int(j0 + np.argmax(cond)) if cond.any() else None
 
 
+def separacion_ob_fvg(z, fvg=None):
+    """Separación en precio (puntos) entre un OB y su FVG ligado: compra: fvg.bajo − ob.alto; venta: ob.bajo −
+    fvg.alto. Si se solapan es 0 o negativa."""
+    fvg = fvg or z["fvg"]
+    return float(fvg["bajo"] - z["alto"]) if z["signo"] == 1 else float(z["bajo"] - fvg["alto"])
+
+
+def pares_ob_fvg(v):
+    """Pares (n, zona, FVG, separación en puntos, separación en ATR, ¿OB vivo?) que #14b dibuja: OB vivos y
+    terminados con FVG ligado por el núcleo (z["fvg"], ≤ 5 velas) cuya separación en precio es <=
+    CONFIG_VISOR["OB_FVG_SEPARACION_ATR"] ATR de la zona. Los demás siguen en #12/#13."""
+    huecos = {e["idx"]: e for e in v.elementos.get("fvg", [])}
+    out = []
+    for n, z in v.vivas + v.terminadas:
+        e = huecos.get(z["fvg"]["idx"]) if z["fvg"] is not None else None
+        if e is None:
+            continue
+        pts = separacion_ob_fvg(z)
+        atr = pts / z["atr"] if z["atr"] > 0 else 0.0
+        if atr > CONFIG_VISOR["OB_FVG_SEPARACION_ATR"]:
+            continue
+        out.append((n, z, e, pts, atr, any(z is w for _, w in v.vivas)))
+    return out
+
+
 def _fvg_ligados(v):
-    """{idx de la vela que completa el FVG: zona} de las zonas M15/H1/H4 de la temporalidad con `z["fvg"]`."""
-    return {z["fvg"]["idx"]: z for z in v.m15["zonas"] if z["fvg"] is not None}
+    """{idx de la vela que completa el FVG: zona} de los pares que dibuja #14b (con el filtro de separación)."""
+    return {e["idx"]: z for _, z, e, *_ in pares_ob_fvg(v)}
 
 
 NOTAS_CAPA = {"14": "azul = alcista, naranja = bajista; más fuerte = fresco, más tenue = parcial; "
@@ -913,15 +939,12 @@ TRAZO_FVG_14B = {"fresca": 0.95, "parcial": 0.65, "rellena": 0.40}
 def _dibujados_por_14b(v):
     """{idx del FVG: ¿depende de #23?} de los FVG que #14b dibuja: los de un OB vivo siempre; los de un OB terminado
     solo con #23 encendida."""
-    vivas = {id(z) for _, z in v.vivas}
     salida = {}
-    for z in v.m15["zonas"]:
-        if z["fvg"] is None:
-            continue
-        if id(z) in vivas:
-            salida[z["fvg"]["idx"]] = False
-        elif any(z is w for _, w in v.terminadas):
-            salida.setdefault(z["fvg"]["idx"], True)
+    for _, z, e, _, _, viva in pares_ob_fvg(v):
+        if viva:
+            salida[e["idx"]] = False
+        else:
+            salida.setdefault(e["idx"], True)
     return salida
 
 
@@ -949,39 +972,33 @@ def capa_fvg_lw(v, p):
 
 
 def capa_ob_fvg_lw(v, p):
-    """#14b: solo los OB con un FVG ligado, juntos y en amarillo (#ffd600). OB: contorno sólido (punteado si está
-    terminado) y relleno suave; FVG: contorno y relleno rayado a 45° con trazo según estado (fresca > parcial >
-    rellena); si ya está relleno su caja termina en la vela de relleno con un mínimo de ~8 px. Etiqueta a la izquierda
-    del OB «N · EXT + FVG» / «N · DEC + FVG». Los OB vivos siempre; los terminados solo con #23 (`si`)."""
+    """#14b: solo los OB con un FVG ligado Y pegado a ellos (separación <= OB_FVG_SEPARACION_ATR ATR de la zona),
+    juntos y en amarillo (#ffd600). OB: contorno sólido (punteado si está terminado), relleno suave y altura mínima
+    visible de ~4 px (solo visual; el tooltip da el rango real); FVG: contorno y relleno rayado a 45° con trazo según
+    estado; si ya está relleno su caja termina en la vela de relleno con un ancho mínimo de ~10 px. Etiqueta a la
+    izquierda del OB «N · EXT + FVG» / «N · DEC + FVG». Los OB vivos siempre; los terminados solo con #23 (`si`)."""
     if "fvg" not in v.elementos:
         return None
     h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
-    huecos = {e["idx"]: e for e in v.elementos["fvg"]}
-    cuantos = 0
-    for n, z in v.vivas + v.terminadas:
-        if z["fvg"] is None:
-            continue
-        e = huecos.get(z["fvg"]["idx"])
-        if e is None:
-            continue
-        viva = any(z is w for _, w in v.vivas)
+    pares = pares_ob_fvg(v)
+    for n, z, e, pts, atr, viva in pares:
         fin_ob = None if viva else next(i for i, st in z["historial"] if st == z["estado"])
         trazo = TRAZO_FVG_14B[e["estado"]]
         antes = len(p.items)
         tipo = "EXT" if z["tipo"] == "Extremo" else "DEC"
+        sep = f"separación OB–FVG: {pts:.1f} pts ({atr:.2f} ATR)"
         p.rect(z["idx_ob"], fin_ob, z["bajo"], z["alto"], relleno=f"rgba({AMARILLO},0.14)",
-               linea=f"rgba({AMARILLO},0.95)", ancho=1.4, dash=None if viva else [2, 3],
-               tip=p.tip(f"{n} · {tipo} + FVG ligado<br>{detalle(z)}"))
+               linea=f"rgba({AMARILLO},0.95)", ancho=1.4, dash=None if viva else [2, 3], min_h=4,
+               tip=p.tip(f"{n} · {tipo} + FVG ligado<br>{detalle(z)}<br>{sep}"))
         p.rect(e["idx_ini"], fin_fvg(e, h, l), e["bajo"], e["alto"], linea=f"rgba({AMARILLO},{trazo})", ancho=1.2,
-               patron=f"rgba({AMARILLO},{trazo})", min_w=8,
-               tip=p.tip(f"FVG ligado al OB {n} · {e['estado']} · {e['bajo']:.1f}–{e['alto']:.1f}"))
+               patron=f"rgba({AMARILLO},{trazo})", min_w=10,
+               tip=p.tip(f"FVG ligado al OB {n} · {e['estado']} · {e['bajo']:.1f}–{e['alto']:.1f}<br>{sep}"))
         p.texto(z["idx_ob"], (z["bajo"] + z["alto"]) / 2, f"{n} · {tipo} + FVG", f"rgb({AMARILLO})", "l", 11,
                 anclar=True)
         if not viva:                      # los elementos de un OB terminado dependen de #23
             for it in p.items[antes:]:
                 it["si"] = "23"
-        cuantos += 1
-    return cuantos
+    return len(pares)
 
 
 def resultado_ob(z, alto_v, bajo_v, k=None):
@@ -1577,6 +1594,7 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
         if (x1 < 0 || x0 > W) return;
         var xa = Math.max(x0, -2), xb = Math.min(x1, W + 2);
         if (it.min_w && x1 - x0 < it.min_w){ x1 = x0 + it.min_w; xb = Math.min(x1, W + 2); }   // ancho mínimo visible
+        if (it.min_h && yb - ya < it.min_h){ var cy2 = (ya + yb) / 2; ya = cy2 - it.min_h / 2; yb = cy2 + it.min_h / 2; }   // alto mínimo
         if (it.relleno){ ctx.fillStyle = it.relleno; ctx.fillRect(xa, ya, xb - xa, yb - ya); }
         if (it.patron){ ctx.fillStyle = patronRayas(ctx, it.patron); ctx.fillRect(xa, ya, xb - xa, yb - ya); }
         if (it.linea){ trazar(ctx, it, it.linea, it.w, it.dash); ctx.strokeRect(x0, ya, x1 - x0, yb - ya); }
