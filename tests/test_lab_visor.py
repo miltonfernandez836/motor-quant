@@ -313,27 +313,103 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
     assert [max(c.x) for c in cajas] == [m15["index"][t["idx_fin"]].strftime(visor.FMT) for t in cerrados]
 
 
-def test_hover_de_zona_lleva_pos_y_prof_y_la_pagina_no_tiene_tabla(mundo):
-    fig = _figura(mundo)
-    hover = [x for t in _de_capa(fig, "Zonas vivas M15") if t.hoverinfo == "text" for x in [t.text]]
-    assert hover and any("pos. " in x for x in hover)
-    for n, z in visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]:
-        assert ("prof. " in visor.detalle(z)) == (z["prof_pct"] is not None)
-    pagina = visor.pagina(visor.datos_visor(*mundo[:3], "t"))
-    assert "<table" not in pagina and "filas_panel" not in dir(visor)
+POR_DEFECTO_LW = {"8", "9", "12", "13", "16", "17", "18", "19", "20"}
+FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
+NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "9b", "10", "12", "13", "14", "16", "17", "18", "19", "20",
+              "21", "21b", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
 
-def test_pagina_con_lightweight_charts_embebido_y_json_de_capas(mundo):
-    datos = visor.datos_visor(*mundo[:3], "t")
-    assert len(datos["velas"]) == len(mundo[0]["M15"]) == 5000 and datos["velas_iniciales"] == 400
-    por_nombre = {c["nombre"]: c for c in datos["capas"]}
-    registro = {c.nombre: c for c in visor.REGISTRO}
-    assert set(por_nombre) <= set(registro) and "Zonas vivas M15" in por_nombre
-    assert all(c["por_defecto"] == registro[n].por_defecto for n, c in por_nombre.items())
+@pytest.fixture(scope="module")
+def datos(mundo):
+    return visor.datos_visor(*mundo[:3], "t")
+
+
+def _capa_lw(datos, num):
+    return next(c for c in datos["capas"] if c["num"] == num)
+
+
+def test_cada_capa_de_la_lista_existe_con_su_numero_y_estado_por_defecto(datos):
+    assert {c["num"] for c in datos["capas"]} == set(NUMEROS_LW)
+    nums = [c["num"] for c in datos["capas"]]
+    assert nums == sorted(nums, key=visor._orden_num)                       # ordenadas por #
+    assert {c["num"] for c in datos["capas"] if c["por_defecto"]} == POR_DEFECTO_LW
+    assert {c.num for c in visor.REGISTRO_LW if c.por_defecto} == POR_DEFECTO_LW
+    assert {c["grupo"] for c in datos["capas"]} <= set(datos["grupos"]) == set(visor.GRUPOS)
+    assert datos["atr"] > 0 and len(datos["velas"]) == 5000
+
+
+def test_las_pendientes_salen_deshabilitadas_y_sin_primitivas(datos):
+    pendientes = {c["num"] for c in datos["capas"] if c["pendiente"]}
+    assert pendientes == set(FASE3_LW)
+    for c in datos["capas"]:
+        if c["pendiente"]:
+            assert c["items"] == [] and c["cuantos"] == 0 and not c["por_defecto"] and c["grupo"] == "Fase 3"
+    assert all(not c["pendiente"] for c in datos["capas"] if c["grupo"] != "Fase 3")
+
+
+def test_el_json_trae_primitivas_por_capa_y_cada_tooltip_lleva_su_numero(datos):
+    for c in datos["capas"]:
+        if c["pendiente"] or c["num"] == "20":                    # #20 solo conmuta «X/4» de las etiquetas
+            continue
+        if c["cuantos"]:
+            assert c["items"], c["nombre"]
+        for it in c["items"]:
+            assert it["k"] in ("r", "l", "t", "m", "s")
+            if it.get("tip"):
+                assert it["tip"].startswith(f"#{c['num']} · "), (c["num"], it["tip"])
+    assert _capa_lw(datos, "20")["items"] == [] and _capa_lw(datos, "20")["cuantos"] == len(
+        _capa_lw(datos, "12")["items"]) // 2 + len(_capa_lw(datos, "13")["items"]) // 2
+
+
+def test_zona_con_relleno_por_estado_etiqueta_tooltip_con_pos_y_flecha(mundo, datos):
+    dfs, res, elementos, _ = mundo
+    precio = float(dfs["M15"]["close"].iloc[-1])
+    vivas = visor.numerar(res, precio)[0]
+    cajas = [it for num in ("12", "13") for it in _capa_lw(datos, num)["items"] if it["k"] == "r"]
+    assert len(cajas) == len(vivas) > 0
+    assert all(it["i1"] is None and it["flecha"] and it["tip"].startswith(("#12", "#13")) for it in cajas)
+    assert any("pos. " in it["tip"] for it in cajas)
+    for it in cajas:
+        fresca = "fresca" in it["tip"]
+        assert it["relleno"].endswith(("0.38)" if fresca else "0.12)"))
+    etiquetas = [it for num in ("12", "13") for it in _capa_lw(datos, num)["items"] if it["k"] == "t"]
+    assert all(it["sw"] == "20" and "/4" in it["txt"] and "/4" not in it["txt_sin"] for it in etiquetas)
+    assert any(" · EXT " in it["txt"] and " · fresca" in it["txt"] for it in etiquetas)
+    extremos = [it for it in _capa_lw(datos, "12")["items"] if it["k"] == "r"]
+    assert all(it["dash"] is None for it in extremos)
+    assert all(it["dash"] for it in _capa_lw(datos, "13")["items"] if it["k"] == "r")
+
+
+def test_las_pastillas_de_cada_regla_estan_en_su_vela_exacta(mundo, datos):
+    v = visor.Vista(*mundo[:3], len(mundo[0]["M15"]), 4, 0)
+    por_regla = {}
+    for i, y, lado, texto, _ in visor.pastillas(v):
+        por_regla.setdefault(texto.split("·")[1], []).append((i, round(y, 6)))
+    for num, regla in (("16", "R1"), ("17", "R2"), ("18", "R3"), ("19", "R4")):
+        capa = _capa_lw(datos, num)
+        marcas = [(it["i"], round(it["y"], 6)) for it in capa["items"] if it["k"] == "m"]
+        assert sorted(set(marcas)) == sorted(set(por_regla.get(regla, []))), regla
+        assert capa["cuantos"] == len(por_regla.get(regla, []))
+    assert any(it["k"] == "l" for it in _capa_lw(datos, "16")["items"])      # línea del pivote barrido
+
+
+def test_mitigada_termina_en_su_vela_y_tr_en_formacion_es_otra_capa(mundo, datos):
+    res = mundo[1]["M15"]
+    mit = [z for z in res["zonas"] if z["estado"] == "mitigada"]
+    cajas = _capa_lw(datos, "23")["items"]
+    assert len(cajas) == len(mit) and all(it["dash"] and it["relleno"] is None and it["i1"] is not None for it in cajas)
+    assert not any("formación" in str(it.get("txt")) for it in _capa_lw(datos, "9")["items"])
+    for num in ("2", "3", "4", "5", "6", "7", "10"):
+        assert _capa_lw(datos, num)["cuantos"] > 0 or num in ("5",), num
+
+
+def test_pagina_con_lightweight_charts_embebido_paneles_y_botones(datos):
+    assert "<table" not in visor.pagina(datos)
     pagina = visor.pagina(datos)
     assert "TradingView Lightweight Charts" in pagina and "<script src" not in pagina and "<link" not in pagina
     for control in ("Velas visibles", 'data-n="100"', 'data-n="800"', "Todas", "Ajustar precio", "Reiniciar vista",
-                    "Autoescala vertical", "innerWidth >= 900"):
+                    "Autoescala vertical", "innerWidth >= 900", "Ninguna", "Por defecto", "pendiente", "ATR14: ",
+                    "attachPrimitive", "Leyenda R1–R4"):
         assert control in pagina, control
 
 

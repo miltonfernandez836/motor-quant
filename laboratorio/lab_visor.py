@@ -139,7 +139,7 @@ def preparar(m15, hasta=None):
 def analizar(dfs):
     """Núcleo + todas las capas opcionales que existan (las no implementadas no devuelven nada)."""
     res = smc.analizar(dfs)
-    claves = set(smc.CONFIG["CAPAS"]) | {c.clave for c in REGISTRO if c.clave}
+    claves = set(smc.CONFIG["CAPAS"]) | {c.clave for c in REGISTRO if c.clave} | {c.clave for c in REGISTRO_LW if c.clave}
     return res, smc.calcular_capas(res, dfs, claves)
 
 
@@ -169,9 +169,10 @@ def detalle(z):
     return "<br>".join(partes)
 
 
-def etiqueta(n, z):
+def etiqueta(n, z, puntaje=True):
     tipo = "EXT" if z["tipo"] == "Extremo" else "DEC"
-    return " · ".join([f"{n} · {tipo} {z['puntaje']}/4", z["estado"]] + marcas(z))
+    cabeza = f"{n} · {tipo} {z['puntaje']}/4" if puntaje else f"{n} · {tipo}"
+    return " · ".join([cabeza, z["estado"]] + marcas(z))
 
 
 # =====================================================================
@@ -604,28 +605,420 @@ def figura(dfs, res, elementos, texto_titulo, n_velas, max_capa=4, agrupar=0):
     return fig
 
 
+# =====================================================================
+# Capas para Lightweight Charts: primitivas neutras (JSON) en lugar de trazos Plotly.
+# Todas las coordenadas horizontales son índices de vela M15 (0 = la primera, n-1 = la última); i1 = None
+# significa «hasta el borde derecho». La numeración # es la fila de la hoja «Comparativa de indicadores SMC».
+# =====================================================================
+RULE_NOMBRE = {"R1": "barrió liquidez", "R2": "rompió con cuerpo", "R3": "retroceso interno", "R4": "sin mitigar"}
+GRUPOS = ("Base", "Zonas", "Reglas", "Vida", "Contexto", "Liquidez", "Fase 3")
+
+
+class Primitivas:
+    """Acumula las primitivas de UNA capa (rect, linea, texto, marcador, serie). Solo datos: el dibujo es del JS."""
+
+    def __init__(self, num):
+        self.num = num
+        self.items = []
+
+    def tip(self, texto):
+        return f"#{self.num} · {texto}"
+
+    def rect(self, i0, i1, bajo, alto, relleno=None, linea=None, ancho=1.0, dash=None, tip=None, flecha=None):
+        self.items.append({"k": "r", "i0": int(i0), "i1": None if i1 is None else int(i1), "y0": float(bajo),
+                           "y1": float(alto), "relleno": relleno, "linea": linea, "w": ancho, "dash": dash,
+                           "tip": tip, "flecha": flecha})
+
+    def linea(self, i0, i1, y0, y1=None, color="#bdbdbd", ancho=1.0, dash=None, tip=None):
+        self.items.append({"k": "l", "i0": int(i0), "i1": None if i1 is None else int(i1), "y0": float(y0),
+                           "y1": float(y0 if y1 is None else y1), "color": color, "w": ancho, "dash": dash,
+                           "tip": tip})
+
+    def texto(self, i, y, txt, color, pos="tr", tam=11, min_sp=0, txt_sin=None, sw=None, anclar=False):
+        """pos: t/b centrado encima/debajo · tr/tl/br/bl: a la derecha/izquierda del punto, encima/debajo · r/l."""
+        self.items.append({"k": "t", "i": None if i is None else int(i), "y": float(y), "txt": txt, "color": color,
+                           "pos": pos, "tam": tam, "min_sp": min_sp, "txt_sin": txt_sin, "sw": sw, "anclar": anclar})
+
+    def marcador(self, i, y, forma, color, tam=7, txt=None, pos="t", tip=None, min_sp=0, dy=0, borde=None):
+        self.items.append({"k": "m", "i": int(i), "y": float(y), "forma": forma, "color": color, "tam": tam,
+                           "txt": txt, "pos": pos, "tip": tip, "min_sp": min_sp, "dy": dy, "borde": borde})
+
+    def serie(self, i0, ys, color, ancho=1.0):
+        self.items.append({"k": "s", "i0": int(i0), "ys": [None if y is None else float(y) for y in ys],
+                           "color": color, "w": ancho})
+
+    def nivel(self, i0, i1, y, rotulo, color, dash=(2, 3), ancho=1.0, tip=None):
+        self.linea(i0, i1, y, color=color, ancho=ancho, dash=list(dash) if dash else None, tip=tip)
+        if rotulo:
+            self.texto(i1, y, rotulo, color, "tl", 9)
+
+
+def _i_de(v, ts):
+    """Índice de vela M15 de un instante (lo anterior a los datos cae en la primera)."""
+    return int(max(0, v.df.index.searchsorted(ts)))
+
+
+def _flecha_txt(v, z, rotulo):
+    borde = z["bajo"] if z["bajo"] > v.precio else z["alto"]
+    return f"{rotulo} {z['bajo']:.0f}–{z['alto']:.0f} ({(borde - v.precio) / v.precio * 100:+.1f}%)"
+
+
+def _capa_ob(tipo):
+    def dibujar(v, p):
+        zonas = [(n, z) for n, z in v.vivas if z["tipo"] == tipo]
+        for n, z in zonas:
+            rgb = RGB[z["dir"]]
+            p.rect(z["idx_ob"], None, z["bajo"], z["alto"],
+                   relleno=f"rgba({rgb},{0.38 if z['estado'] == 'fresca' else 0.12})",
+                   linea=f"rgba({rgb},0.95)", ancho=1.5, dash=None if tipo == "Extremo" else [2, 3],
+                   tip=p.tip(f"{etiqueta(n, z)}<br>{detalle(z)}"), flecha=_flecha_txt(v, z, str(n)))
+            p.texto(z["idx_ob"], z["alto"], etiqueta(n, z), "#ffffff", "tr", 11,
+                    txt_sin=etiqueta(n, z, puntaje=False), sw="20", anclar=True)
+        return len(zonas)
+    return dibujar
+
+
+def capa_puntaje(v, p):
+    return len(v.vivas)               # sin dibujo propio: el interruptor quita «X/4» de las etiquetas de zona
+
+
+def _capa_marca_zona(campo, texto, forma, color):
+    def dibujar(v, p):
+        zonas = [(n, z) for n, z in v.vivas if z[campo]]
+        for n, z in zonas:
+            arriba = z["dir"] == "VENTA"
+            p.marcador(z["idx_ob"], z["alto"] if arriba else z["bajo"], forma, color, 6, texto,
+                       "t" if arriba else "b", p.tip(f"{texto} en la zona {n} ({z['tipo']})"), dy=-7 if arriba else 7)
+        return len(zonas)
+    return dibujar
+
+
+def capa_pivotes(n_ventana):
+    def dibujar(v, p):
+        lista = v.m15["pivotes"] if n_ventana == 4 else v.m15["irls"]
+        for q in lista:
+            alto = q["tipo"] == "alto"
+            p.marcador(q["idx"], q["precio"], "tri_abajo" if alto else "tri_arriba", "#b0bec5" if n_ventana == 4 else "#78909c",
+                       5 if n_ventana == 4 else 3, tip=p.tip(f"pivote {'alto' if alto else 'bajo'} n={n_ventana} · "
+                                                              f"{q['precio']:.1f}"), min_sp=2, dy=-6 if alto else 6)
+        return len(lista)
+    return dibujar
+
+
+def capa_estructura(v, p):
+    etiquetados = [q for q in v.m15["pivotes"] if q["etiqueta"]]
+    for q in etiquetados:
+        alto = q["tipo"] == "alto"
+        p.texto(q["idx"], q["precio"], q["etiqueta"], "#cfd8dc", "t" if alto else "b", 10, min_sp=4)
+    return len(etiquetados)
+
+
+def capa_strong_weak_lw(v, p):
+    puntos = v.m15["puntos"][-v.tope(CONFIG_VISOR["STRONG_WEAK_ULTIMOS"]):]
+    nombres = {"strong_low": "Strong L", "strong_high": "Strong H", "weak_high": "Weak H", "weak_low": "Weak L"}
+    for q in puntos:
+        fuerte = q["tipo"].startswith("strong")
+        p.linea(q["idx"], None, q["precio"], color="#ba68c8", ancho=1.2 if fuerte else 1, dash=None if fuerte else [4, 3],
+                tip=p.tip(f"{nombres[q['tipo']]} · {q['precio']:.1f}"))
+        p.texto(None, q["precio"], nombres[q["tipo"]], "#ce93d8", "tl", 10)
+    return len(puntos)
+
+
+def _capa_evento(tipo, color, rotulo):
+    def dibujar(v, p):
+        eventos = [e for e in v.m15["eventos"] if e["tipo"] == tipo]
+        if tipo == "CDC":
+            eventos = eventos[-v.tope(CONFIG_VISOR["CDC_ULTIMOS"]):]
+        for e in eventos:
+            sentido = "alcista" if e.get("dir") == 1 else "bajista"
+            p.linea(e["idx_nivel"], e["idx"], e["nivel"], color=color, ancho=1.5 if tipo == "CDC" else 1,
+                    dash=[6, 3, 1, 3] if tipo == "CDC" else [3, 3],
+                    tip=p.tip(f"{rotulo}{' ' + sentido if 'dir' in e else ''} · nivel {e['nivel']:.1f}"))
+            p.texto(e["idx"], e["nivel"], rotulo, color, "tl", 10, min_sp=0 if tipo == "CDC" else 3)
+        return len(eventos)
+    return dibujar
+
+
+def capa_lg(v, p):
+    h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
+    eventos = [e for e in v.m15["eventos"] if e["tipo"] == "LG"]
+    for e in eventos:
+        alto = e["lado"] == "alto"
+        p.linea(e["idx_nivel"], e["idx"], e["nivel"], color="#e0e0e0", ancho=1, dash=[2, 3],
+                tip=p.tip(f"barrido de liquidez {'alta' if alto else 'baja'}{' (EQ)' if e.get('eq') else ''} · "
+                          f"nivel {e['nivel']:.1f}"))
+        p.marcador(e["idx"], float(h[e["idx"]] if alto else l[e["idx"]]), "circulo", "#e0e0e0", 4,
+                   tip=p.tip(f"LG: la mecha cruzó {e['nivel']:.1f} y cerró dentro"), min_sp=2)
+    return len(eventos)
+
+
+def _caja_tr_lw(v, p, tr, color, ancho, dash, medio):
+    cerrado = tr["idx_fin"] is not None
+    opacidad = 0.28 if cerrado else 0.8
+    sentido = "alcista" if tr["dir"] == 1 else "bajista"
+    fin = tr["idx_fin"] if cerrado else None
+    col = f"rgba({color},{opacidad})"
+    p.rect(tr["idx_ancla"], fin, tr["bajo"], tr["alto"], linea=col, ancho=ancho, dash=dash,
+           tip=p.tip(f"TR {sentido} {'cerrado' if cerrado else 'vigente'}<br>{tr['bajo']:.1f}–{tr['alto']:.1f}"))
+    if medio:
+        p.linea(tr["idx_ancla"], fin, (tr["alto"] + tr["bajo"]) / 2, color=col, dash=[5, 4],
+                tip=p.tip(f"50 % del TR · {(tr['alto'] + tr['bajo']) / 2:.1f}"))
+    return fin, sentido
+
+
+def capa_tr_trabajo_lw(v, p):
+    cerrados = [t for t in v.m15["trs"] if t["estado"] == "establecido"]
+    for t in cerrados:
+        _caja_tr_lw(v, p, t, "255,213,79", 1, None, True)
+    tr = v.m15["tr_trabajo"]
+    if tr is not None:
+        fin, sentido = _caja_tr_lw(v, p, tr, "255,213,79", 1.5, None, True)
+        p.texto(fin, (tr["alto"] + tr["bajo"]) / 2, f"TR de trabajo {sentido} · 50%", "#ffd54f", "tl", 11)
+    return len(cerrados) + (tr is not None)
+
+
+def capa_tr_formacion_lw(v, p):
+    cerrados = [t for t in v.m15["trs"] if t["estado"] != "establecido"]
+    for t in cerrados:
+        _caja_tr_lw(v, p, t, "188,170,164", 0.8, [2, 3], False)
+    tr = v.m15["tr_formacion"]
+    if tr is not None:
+        fin, sentido = _caja_tr_lw(v, p, tr, "188,170,164", 0.8, [2, 3], False)
+        p.texto(fin, tr["bajo"], f"TR {sentido} en formación", "#bcaaa4", "bl", 9)
+    return len(cerrados) + (tr is not None)
+
+
+def capa_premium_descuento(v, p):
+    tr = v.m15["tr_trabajo"]
+    if tr is None:
+        return 0
+    medio = (tr["alto"] + tr["bajo"]) / 2
+    p.rect(tr["idx_ancla"], None, tr["bajo"], medio, relleno="rgba(38,166,154,0.10)",
+           tip=p.tip(f"Descuento (bajo el 50 %) · {tr['bajo']:.1f}–{medio:.1f}"))
+    p.rect(tr["idx_ancla"], None, medio, tr["alto"], relleno="rgba(239,83,80,0.10)",
+           tip=p.tip(f"Premium (sobre el 50 %) · {medio:.1f}–{tr['alto']:.1f}"))
+    return 1
+
+
+def capa_fvg_lw(v, p):
+    if "fvg" not in v.elementos:
+        return None
+    elegidos = v.seleccionar(v.elementos["fvg"])
+    for e in elegidos:
+        rgb = "79,195,247" if e["dir"] == 1 else "255,171,145"
+        p.rect(e["idx_ini"], None, e["bajo"], e["alto"], relleno=f"rgba({rgb},0.16)", linea=f"rgb({rgb})", ancho=0.8,
+               tip=p.tip(f"FVG {e['estado']} · relleno {e['pct_relleno'] * 100:.0f}%"))
+        p.texto(None, e["alto"], f"FVG {'↑' if e['dir'] == 1 else '↓'} {e['estado']}", f"rgb({rgb})", "tl", 9)
+    return len(elegidos)
+
+
+def _capa_regla(clave):
+    def dibujar(v, p):
+        todas = pastillas(v)
+        mias = [e for e in todas if e[3].endswith(f"·{clave}")]
+        if clave == "R1":                                     # línea del pivote barrido a la vela del barrido
+            for n, z in v.vivas:
+                lg = z["r1_lg"]
+                if v.dentro(z) and z["r1"]:
+                    p.linea(lg["idx_nivel"], lg["idx"], lg["nivel"], color="#ffffff", ancho=1.2,
+                            tip=p.tip(f"R1 · zona {n}: barrió liquidez en {lg['nivel']:.1f}"))
+        for g in _agrupar(v, mias):
+            color = TEXTO_REGLA[g["dir"]]
+            zonas = ", ".join(t.split("·")[0] for t in g["textos"])
+            p.marcador(g["i"], g["y"], "cuadrado", color, 6, " ".join(t for t in g["textos"]) if g["lado"] == 0
+                       else "\n".join(g["textos"]), {1: "t", -1: "b", 0: "r"}[g["lado"]],
+                       p.tip(f"{clave} {RULE_NOMBRE[clave]} · zona {zonas}"), borde="#ffffff")
+        return len(mias)
+    return dibujar
+
+
+def capa_mitigadas_lw(v, p):
+    for n, z in v.mitigadas:
+        fin = next(i for i, e in z["historial"] if e == "mitigada")
+        rgb = RGB[z["dir"]]
+        p.rect(z["idx_ob"], fin, z["bajo"], z["alto"], linea=f"rgba({rgb},0.8)", ancho=0.8, dash=[2, 3],
+               tip=p.tip(f"{etiqueta(n, z)}<br>{detalle(z)}"))
+    return len(v.mitigadas)
+
+
+def _capa_zonas_tf_lw(tf):
+    def dibujar(v, p):
+        if tf not in v.res:
+            return None
+        r, rgb = v.res[tf], RGB[tf]
+        zonas = [z for z in r["zonas"] if z["estado"] in smc.ESTADOS_CANDIDATOS]
+        for z in zonas:
+            rotulo = f"{tf} {'EXT' if z['tipo'] == 'Extremo' else 'DEC'} {z['dir'][0]}"
+            i0 = _i_de(v, r["index"][z["idx_ob"]])
+            p.rect(i0, None, z["bajo"], z["alto"], relleno=f"rgba({rgb},{0.20 if z['estado'] == 'fresca' else 0.09})",
+                   linea=f"rgba({rgb},0.8)", ancho=1, tip=p.tip(f"{rotulo} · {z['estado']}<br>{detalle(z)}"),
+                   flecha=_flecha_txt(v, z, rotulo))
+            p.texto(i0, z["alto"], rotulo, f"rgb({rgb})", "tr", 9, anclar=True)
+        return len(zonas)
+    return dibujar
+
+
+def capa_eqhl_lw(v, p):
+    if "eqhl" not in v.elementos:
+        return None
+    elegidos = v.seleccionar(eq_sin_barrer(v.elementos["eqhl"], v.df))
+    h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
+    for e in elegidos:
+        piv = h if e["tipo"] == "EQH" else l
+        p.linea(e["idx1"], e["idx2"], float(piv[e["idx1"]]), float(piv[e["idx2"]]), color=GRIS, dash=[2, 3],
+                tip=p.tip(f"{e['tipo']} · dos pivotes a la misma altura"))
+        p.nivel(e["idx2"], None, e["alto"], e["tipo"], GRIS, tip=p.tip(f"{e['tipo']} · {e['alto']:.1f}"))
+    return len(elegidos)
+
+
+def capa_irl_erl_lw(v, p):
+    if "irl_erl" not in v.elementos:
+        return None
+    elegidos = v.seleccionar(v.elementos["irl_erl"])
+    for e in elegidos:
+        p.nivel(e["idx"], None, e["alto"], e["clase"], GRIS, tip=p.tip(f"{e['clase']} · {e['alto']:.1f}"))
+    return len(elegidos)
+
+
+def capa_albercas_lw(v, p):
+    if "albercas" not in v.elementos:
+        return None
+    elegidos = v.seleccionar(v.elementos["albercas"])
+    for e in elegidos:
+        color = "#42a5f5" if e["nombre"].startswith("PD") else "#ffa726"
+        estado = "barrido" if e["barrido"] else "sin barrer"
+        p.nivel(e["idx_desde"], None, e["alto"], f"{e['nombre']} {e['alto']:.0f} ({estado})", color, dash=None,
+                tip=p.tip(f"{e['nombre']} · {e['alto']:.1f} · {estado}"))
+    return len(elegidos)
+
+
+def capa_inducement_lw(v, p):
+    if "inducement" not in v.elementos:
+        return None
+    elegidos = v.seleccionar(v.elementos["inducement"])
+    for e in elegidos:
+        i_piv = _i_de(v, e["t_pivote"])
+        p.linea(i_piv, e["idx_lg"], e["alto"], color=GRIS, ancho=0.8, dash=[2, 3],
+                tip=p.tip(f"Inducement {e['clase']} · {e['alto']:.1f}"))
+        p.marcador(e["idx_lg"], e["alto"], "x", GRIS, 6, f"Inducement {e['clase']}", "t" if e["tipo"] == "alto" else "b",
+                   p.tip(f"Inducement {e['clase']} · LG de un pivote IRL (n=2)"))
+    return len(elegidos)
+
+
+def capa_smt_lw(v, p):
+    if "smt" not in v.elementos:
+        return None
+    marcadas = {e["id"] for e in v.elementos["smt"]}
+    zonas = [(n, z) for n, z in v.vivas if z["id"] in marcadas and v.dentro(z)][:v.tope(v.max_capa)]
+    for n, z in zonas:
+        p.marcador(z["idx_ob"], z["bajo"], "estrella", "#ffeb3b", 9, f"SMT · {n}", "br",
+                   p.tip(f"SMT · zona {n} contra el sesgo H1, dentro de un POI H1 opuesto"))
+    return len(zonas)
+
+
+def _capa_futura_lw(clave, color):
+    """Indicador aún sin implementar: se dibuja cuando calcular_capas devuelva su clave (series 'serie' o
+    elementos con 'bajo', 'alto' y 'idx_ini' o 'idx'). Mientras tanto la capa sale en el panel como pendiente."""
+    def dibujar(v, p):
+        if clave not in v.elementos:
+            return None
+        crudos = v.elementos[clave]
+        series = [e for e in crudos if "serie" in e]
+        for e in series:
+            p.serie(0, list(e["serie"]), e.get("color", color))
+        elegidos = v.seleccionar([e for e in crudos if "serie" not in e])
+        for e in elegidos:
+            i0 = e.get("idx_ini", e.get("idx", 0))
+            if e["alto"] > e["bajo"]:
+                p.rect(i0, None, e["bajo"], e["alto"], linea=color, dash=[2, 3], tip=p.tip(e.get("nombre") or clave))
+            else:
+                p.nivel(i0, None, e["alto"], None, color, tip=p.tip(e.get("nombre") or clave))
+            if e.get("nombre"):
+                p.texto(i0, e["alto"], e["nombre"], color, "tr", 9)
+        return len(series) + len(elegidos)
+    return dibujar
+
+
+@dataclass(frozen=True)
+class CapaLW:
+    num: str                 # fila de la hoja «Comparativa de indicadores SMC» (con sufijo si es una variante)
+    nombre: str
+    grupo: str
+    por_defecto: bool
+    color: str
+    dibujar: object
+    clave: str = ""          # clave en smc.calcular_capas (solo las capas opcionales del núcleo)
+
+
+REGISTRO_LW = (
+    CapaLW("2", "Pivotes mayores n=4", "Base", False, "#b0bec5", capa_pivotes(4)),
+    CapaLW("3", "Pivotes menores / IRL n=2", "Base", False, "#78909c", capa_pivotes(2)),
+    CapaLW("4", "Estructura HH/HL/LH/LL", "Base", False, "#cfd8dc", capa_estructura),
+    CapaLW("5", "Strong / Weak point", "Base", False, "#ba68c8", capa_strong_weak_lw),
+    CapaLW("6", "BOS", "Base", False, "#4dd0e1", _capa_evento("BOS", "#4dd0e1", "BOS")),
+    CapaLW("7", "LG barrido de liquidez", "Base", False, "#e0e0e0", capa_lg),
+    CapaLW("8", "CDC", "Base", True, "#ff9800", _capa_evento("CDC", "#ff9800", "CDC")),
+    CapaLW("9", "TR de trabajo + 50%", "Base", True, "#ffd54f", capa_tr_trabajo_lw),
+    CapaLW("9b", "TR en formación", "Base", False, "#bcaaa4", capa_tr_formacion_lw),
+    CapaLW("10", "Premium / Descuento", "Base", False, "#26a69a", capa_premium_descuento),
+    CapaLW("12", "OB Extremo", "Zonas", True, "#26a69a", _capa_ob("Extremo")),
+    CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
+    CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg"),
+    CapaLW("16", "R1 barrió liquidez", "Reglas", True, "#eeeeee", _capa_regla("R1")),
+    CapaLW("17", "R2 rompió con cuerpo", "Reglas", True, "#eeeeee", _capa_regla("R2")),
+    CapaLW("18", "R3 retroceso interno", "Reglas", True, "#eeeeee", _capa_regla("R3")),
+    CapaLW("19", "R4 sin mitigar", "Reglas", True, "#eeeeee", _capa_regla("R4")),
+    CapaLW("20", "Puntaje X/4", "Zonas", True, "#ffffff", capa_puntaje),
+    CapaLW("21", "Divergencia RSI", "Zonas", False, "#ce93d8", _capa_marca_zona("div_rsi", "DIV", "diamante", "#ce93d8")),
+    CapaLW("21b", "RSI sobrecompra/sobreventa", "Zonas", False, "#ffb74d",
+           _capa_marca_zona("rsi_extremo", "RSI", "circulo", "#ffb74d")),
+    CapaLW("23", "Estado: zonas mitigadas", "Vida", False, "#80cbc4", capa_mitigadas_lw),
+    CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1")),
+    CapaLW("27b", "Zonas H4", "Contexto", False, "#ab47bc", _capa_zonas_tf_lw("H4")),
+    CapaLW("28", "EQH / EQL", "Liquidez", False, GRIS, capa_eqhl_lw, "eqhl"),
+    CapaLW("29", "IRL / ERL", "Liquidez", False, "#9e9e9e", capa_irl_erl_lw, "irl_erl"),
+    CapaLW("30", "Albercas (PDH/PDL · PWH/PWL)", "Liquidez", False, "#ffa726", capa_albercas_lw, "albercas"),
+    CapaLW("31", "Inducement", "Liquidez", False, "#e0e0e0", capa_inducement_lw, "inducement"),
+    CapaLW("32", "SMT", "Contexto", False, "#ffeb3b", capa_smt_lw, "smt"),
+    CapaLW("35", "Trendline de liquidez", "Fase 3", False, GRIS, _capa_futura_lw("trendline_liquidez", GRIS),
+           "trendline_liquidez"),
+    CapaLW("35b", "Wick POI", "Fase 3", False, "#a1887f", _capa_futura_lw("wick_poi", "#a1887f"), "wick_poi"),
+    CapaLW("35c", "FVG invertido", "Fase 3", False, "#7986cb", _capa_futura_lw("fvg_breaker", "#7986cb"), "fvg_breaker"),
+    CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", _capa_futura_lw("modelos_trampa", "#f06292"),
+           "modelos_trampa"),
+    CapaLW("35e", "Figuras", "Fase 3", False, "#dce775", _capa_futura_lw("figuras", "#dce775"), "figuras"),
+    CapaLW("35f", "EMAs 7 / 50 / 200", "Fase 3", False, "#ffee58", _capa_futura_lw("emas", "#ffee58"), "emas"),
+)
+
+
+def _orden_num(num):
+    cifras = "".join(c for c in num if c.isdigit())
+    return int(cifras), num[len(cifras):]
+
+
 RUTA_LIBRERIA = os.path.join(LAB, "vendor", "lightweight-charts.standalone.production.js")
 
 
 def datos_visor(dfs, res, elementos, texto_titulo, max_capa=4):
-    """JSON de datos que consume la página (TradingView Lightweight Charts): velas, capas y su estado.
-    Las capas salen del REGISTRO tal cual (nombre, color, estado por defecto, conteo); el dibujo de cada una
-    en el gráfico nuevo se migra en la Fase B."""
+    """JSON que consume la página: velas, ATR y una entrada por capa de REGISTRO_LW con sus primitivas.
+    Una capa sin implementar sale igual, con `pendiente` y sin primitivas."""
     df = dfs["M15"]
     v = Vista(dfs, res, elementos, len(df), max_capa, 0)
     capas = []
-    for capa in REGISTRO:
-        cuantos = capa.dibujar(v, Lapiz())
-        if cuantos is None:                       # indicador sin implementar: la capa no aparece
-            continue
-        capas.append({"nombre": capa.nombre, "color": capa.color, "por_defecto": bool(capa.por_defecto),
-                      "cuantos": int(cuantos)})
+    for capa in sorted(REGISTRO_LW, key=lambda c: _orden_num(c.num)):
+        p = Primitivas(capa.num)
+        cuantos = capa.dibujar(v, p)
+        capas.append({"num": capa.num, "nombre": capa.nombre, "grupo": capa.grupo, "color": capa.color,
+                      "por_defecto": bool(capa.por_defecto) and cuantos is not None,
+                      "pendiente": cuantos is None, "cuantos": int(cuantos or 0), "items": p.items})
     return {
         "titulo": texto_titulo,
+        "atr": round(float(res["M15"]["atr"][-1]), 1),
         "velas": [[int(t.timestamp()), round(float(o), 6), round(float(h), 6), round(float(l), 6), round(float(c), 6)]
                   for t, o, h, l, c in zip(df.index, df["open"], df["high"], df["low"], df["close"])],
         "vela_s": int(VELA.total_seconds()),
         "velas_iniciales": CONFIG_VISOR["VELAS_INICIALES"],
+        "grupos": list(GRUPOS),
         "capas": capas,
         "reglas": LEYENDA_REGLAS,
     }
@@ -641,23 +1034,30 @@ PAGINA = """<!doctype html>
         border-bottom:1px solid #333;font-size:.78rem}
  #barra .tit{color:#aaa;margin-right:6px}
  #barra .grupo{display:flex;align-items:center;gap:3px;margin-right:8px}
- #barra button{background:#2a2a2a;color:#e0e0e0;border:1px solid #444;border-radius:3px;padding:2px 8px;
-               font-size:.78rem;cursor:pointer}
- #barra button:hover{background:#3a3a3a} #barra button.act{background:#37506b;border-color:#5b86b0}
+ button{background:#2a2a2a;color:#e0e0e0;border:1px solid #444;border-radius:3px;padding:2px 8px;
+        font-size:.78rem;cursor:pointer}
+ button:hover{background:#3a3a3a} button.act{background:#37506b;border-color:#5b86b0}
  #barra label{cursor:pointer;display:flex;align-items:center;gap:3px}
  #cuerpo{position:relative;flex:1 1 auto;min-height:0;width:100%}
  #grafico{position:absolute;inset:0}
- #capas{position:absolute;top:6px;left:8px;z-index:5;max-width:min(320px,calc(100% - 90px));max-height:calc(100% - 40px);
-        overflow:auto;background:rgba(20,20,20,.92);border:1px solid #444;border-radius:4px;padding:4px 8px;
-        font-size:.78rem;display:none}
+ #capas{position:absolute;top:6px;left:8px;z-index:5;width:max-content;max-width:min(340px,calc(100% - 90px));
+        max-height:calc(100% - 40px);overflow:auto;background:rgba(20,20,20,.94);border:1px solid #444;
+        border-radius:4px;padding:4px 8px;font-size:.78rem;display:none}
  #capas.abierto{display:block}
+ #capas .botones{display:flex;gap:4px;margin:2px 0 4px}
+ #capas .botones button{padding:1px 7px;font-size:.72rem}
+ #capas h4{margin:6px 0 2px;font-size:.7rem;font-weight:600;color:#8ab4d8;text-transform:uppercase;letter-spacing:.04em}
  #capas .capa{display:flex;align-items:center;gap:5px;padding:1px 0;cursor:pointer;user-select:none;white-space:nowrap}
+ #capas .capa.pendiente{color:#666;cursor:default}
  #capas .tira{width:12px;height:3px;border-radius:1px;flex:none}
- #capas .ayuda{color:#888;font-size:.7rem;margin-top:3px;white-space:normal}
- #capas .reglas{color:#bbb;font-size:.72rem;margin-top:5px;border-top:1px solid #333;padding-top:3px;white-space:normal}
+ #capas .ayuda{color:#888;font-size:.7rem;margin-top:5px;white-space:normal}
+ #capas details{margin-top:5px;border-top:1px solid #333;padding-top:3px;color:#bbb;font-size:.72rem}
+ #capas summary{cursor:pointer;color:#cfd8dc}
+ #tip{position:absolute;z-index:6;display:none;pointer-events:none;background:rgba(18,18,18,.95);color:#eee;
+      border:1px solid #555;border-radius:4px;padding:4px 7px;font-size:.76rem;line-height:1.35;max-width:320px}
 </style></head><body>
 <div id="barra">
- <span class="tit">__TITULO__</span>
+ <span class="tit">__TITULO__</span><span class="tit" id="atr"></span>
  <span class="grupo">Velas visibles:
   <button data-n="100">100</button><button data-n="200">200</button><button data-n="400">400</button>
   <button data-n="800">800</button><button data-n="0">Todas</button></span>
@@ -666,13 +1066,14 @@ PAGINA = """<!doctype html>
   <label><input type="checkbox" id="autoescala" checked>Autoescala vertical</label>
   <button id="btn-capas">Capas</button></span>
 </div>
-<div id="cuerpo"><div id="grafico"></div><div id="capas"></div></div>
+<div id="cuerpo"><div id="grafico"></div><div id="capas"></div><div id="tip"></div></div>
 <script>__LIBRERIA__</script>
 <script>
 var DATOS = __DATOS__;
 var VELAS = DATOS.velas, N = VELAS.length;
-var estadoCapas = {};                      // nombre -> visible (Fase B dibuja con esto)
-DATOS.capas.forEach(function(c){ estadoCapas[c.nombre] = c.por_defecto; });
+var porNum = {}, estadoCapas = {};            // num -> capa / visible
+DATOS.capas.forEach(function(c){ porNum[c.num] = c; estadoCapas[c.num] = c.por_defecto; });
+document.getElementById("atr").textContent = "ATR14: " + DATOS.atr + " pts";
 
 var chart = LightweightCharts.createChart(document.getElementById("grafico"), {
   autoSize: true,
@@ -695,6 +1096,179 @@ serie.setData(VELAS.map(function(v){ return {time: v[0], open: v[1], high: v[2],
 var precio = chart.priceScale("right"), tiempo = chart.timeScale();
 var casilla = document.getElementById("autoescala");
 
+// ---------------------------------------------------------------------------------------------
+// Primitivas: cada capa es una ISeriesPrimitive que dibuja su lista de rect / linea / texto / marcador / serie.
+// Horizontal: índice de vela (logicalToCoordinate); i1 = null es el borde derecho. Vertical: precio.
+// ---------------------------------------------------------------------------------------------
+var FLECHAS = {arriba: 0, abajo: 0, programado: false};
+function xi(i){ return tiempo.logicalToCoordinate(i); }
+function yp(p){ return serie.priceToCoordinate(p); }
+function reiniciarFlechas(){ FLECHAS.arriba = 0; FLECHAS.abajo = 0; FLECHAS.programado = false; }
+function textoDe(it){ return (it.sw && !estadoCapas[it.sw] && it.txt_sin) ? it.txt_sin : it.txt; }
+function trazar(ctx, it, color, w, dash){
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.setLineDash(dash || []);
+}
+function escribir(ctx, texto, x, y, pos, tam, color, W, anclar, negrita){
+  ctx.font = (negrita ? "bold " : "") + tam + "px system-ui, sans-serif"; ctx.fillStyle = color;
+  var lineas = String(texto).split("\\n"), hl = tam + 2, tw = 0;
+  lineas.forEach(function(l){ tw = Math.max(tw, ctx.measureText(l).width); });
+  var alto = hl * lineas.length, ax, ay;
+  var horiz = pos.length > 1 ? pos.charAt(1) : (pos === "l" ? "l" : (pos === "r" ? "r" : "c"));
+  var vert = pos.charAt(0) === "t" ? "t" : (pos.charAt(0) === "b" ? "b" : "m");
+  if (horiz === "r") ax = x + 4; else if (horiz === "l") ax = x - 4 - tw; else ax = x - tw / 2;
+  if (anclar) ax = Math.max(4, Math.min(ax, W - tw - 4));
+  if (vert === "t") ay = y - 4 - alto; else if (vert === "b") ay = y + 4; else ay = y - alto / 2;
+  ctx.textAlign = "left"; ctx.textBaseline = "top";
+  lineas.forEach(function(l, k){ ctx.fillText(l, ax, ay + k * hl); });
+}
+function forma(ctx, f, x, y, s, color, borde){
+  ctx.beginPath();
+  if (f === "circulo") ctx.arc(x, y, s / 2 + 1, 0, 6.2832);
+  else if (f === "cuadrado") ctx.rect(x - s / 2, y - s / 2, s, s);
+  else if (f === "diamante" || f === "diamante_v"){ ctx.moveTo(x, y - s); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s); ctx.lineTo(x - s, y); ctx.closePath(); }
+  else if (f === "tri_arriba"){ ctx.moveTo(x, y - s); ctx.lineTo(x + s, y + s); ctx.lineTo(x - s, y + s); ctx.closePath(); }
+  else if (f === "tri_abajo"){ ctx.moveTo(x, y + s); ctx.lineTo(x + s, y - s); ctx.lineTo(x - s, y - s); ctx.closePath(); }
+  else if (f === "x"){ ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s); ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s); }
+  else if (f === "estrella"){
+    for (var k = 0; k < 10; k++){ var r = k % 2 ? s * 0.45 : s, a = -1.5708 + k * 0.62832;
+      if (k) ctx.lineTo(x + r * Math.cos(a), y + r * Math.sin(a)); else ctx.moveTo(x + r * Math.cos(a), y + r * Math.sin(a)); }
+    ctx.closePath();
+  }
+  if (f === "x"){ ctx.lineWidth = 1.5; ctx.strokeStyle = color; ctx.setLineDash([]); ctx.stroke(); return; }
+  if (f === "diamante_v"){ ctx.lineWidth = 1.2; ctx.strokeStyle = color; ctx.setLineDash([]); ctx.stroke(); return; }
+  ctx.fillStyle = color; ctx.fill();
+  if (borde){ ctx.lineWidth = 1; ctx.strokeStyle = borde; ctx.setLineDash([]); ctx.stroke(); }
+}
+function dibujarFlecha(ctx, W, H, it, color, arriba){
+  var k = arriba ? FLECHAS.arriba++ : FLECHAS.abajo++;
+  var y = arriba ? 12 + k * 15 : H - 12 - k * 15, x = W - 8;
+  ctx.fillStyle = color; ctx.beginPath();
+  if (arriba){ ctx.moveTo(x, y - 5); ctx.lineTo(x + 5, y + 4); ctx.lineTo(x - 5, y + 4); }
+  else { ctx.moveTo(x, y + 5); ctx.lineTo(x + 5, y - 4); ctx.lineTo(x - 5, y - 4); }
+  ctx.closePath(); ctx.fill();
+  ctx.font = "10px system-ui, sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  ctx.fillText(it.flecha, x - 9, y);
+  if (!FLECHAS.programado){ FLECHAS.programado = true; Promise.resolve().then(reiniciarFlechas); }
+}
+
+function CapaPrim(capa){
+  var self = this; this.capa = capa; this.visible = estadoCapas[capa.num]; this.req = null;
+  function vista(orden, pasada){
+    return {zOrder: function(){ return orden; }, renderer: function(){
+      return {draw: function(target){ target.useMediaCoordinateSpace(function(s){
+        if (self.visible) self.pintar(s.context, s.mediaSize.width, s.mediaSize.height, pasada); }); }};
+    }};
+  }
+  this.vistas = [vista("bottom", 0), vista("top", 1)];
+}
+CapaPrim.prototype.paneViews = function(){ return this.vistas; };
+CapaPrim.prototype.updateAllViews = function(){};
+CapaPrim.prototype.attached = function(p){ this.req = p.requestUpdate; };
+CapaPrim.prototype.detached = function(){ this.req = null; };
+CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
+  var sp = tiempo.options().barSpacing;
+  ctx.save();
+  this.capa.items.forEach(function(it){
+    var k = it.k;
+    if (k === "r"){
+      var x0 = xi(it.i0), x1 = it.i1 === null ? W : xi(it.i1), ya = yp(it.y1), yb = yp(it.y0);
+      if (x0 === null || x1 === null || ya === null || yb === null) return;
+      if (pasada === 0){
+        if (x1 < 0 || x0 > W) return;
+        var xa = Math.max(x0, -2), xb = Math.min(x1, W + 2);
+        if (it.relleno){ ctx.fillStyle = it.relleno; ctx.fillRect(xa, ya, xb - xa, yb - ya); }
+        if (it.linea){ trazar(ctx, it, it.linea, it.w, it.dash); ctx.strokeRect(x0, ya, x1 - x0, yb - ya); }
+      } else if (it.flecha){
+        var color = it.linea || it.relleno || "#fff";
+        if (yb < 0) dibujarFlecha(ctx, W, H, it, color, true);
+        else if (ya > H) dibujarFlecha(ctx, W, H, it, color, false);
+      }
+    } else if (k === "l" && pasada === 0){
+      var xa2 = xi(it.i0), xb2 = it.i1 === null ? W : xi(it.i1), y0 = yp(it.y0), y1 = yp(it.y1);
+      if (xa2 === null || xb2 === null || y0 === null || y1 === null || xb2 < 0 || xa2 > W) return;
+      trazar(ctx, it, it.color, it.w, it.dash);
+      ctx.beginPath(); ctx.moveTo(xa2, y0); ctx.lineTo(xb2, y1); ctx.stroke();
+    } else if (k === "s" && pasada === 0){
+      trazar(ctx, it, it.color, it.w, null); ctx.beginPath(); var ini = true;
+      for (var j = 0; j < it.ys.length; j++){
+        var px = xi(it.i0 + j), py = it.ys[j] === null ? null : yp(it.ys[j]);
+        if (px === null || py === null || px < -5 || px > W + 5){ ini = true; continue; }
+        if (ini){ ctx.moveTo(px, py); ini = false; } else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    } else if (k === "t" && pasada === 1){
+      if (it.min_sp > sp) return;
+      var tx = it.i === null ? W : xi(it.i), ty = yp(it.y);
+      if (tx === null || ty === null || tx < -300 || tx > W + 300 || ty < -10 || ty > H + 10) return;
+      escribir(ctx, textoDe(it), tx, ty, it.pos, it.tam, it.color, W, it.anclar, false);
+    } else if (k === "m" && pasada === 1){
+      if (it.min_sp > sp) return;
+      var mx = xi(it.i), my = yp(it.y);
+      if (mx === null || my === null || mx < -20 || mx > W + 20 || my < -20 || my > H + 20) return;
+      my += it.dy || 0;
+      forma(ctx, it.forma, mx, my, it.tam, it.color, it.borde);
+      if (it.txt) escribir(ctx, it.txt, mx, my + (it.dy ? 0 : 0), it.pos, 10, it.color, W, false, true);
+    }
+  });
+  ctx.restore();
+};
+var prims = {};
+DATOS.capas.forEach(function(c){
+  if (c.pendiente) return;
+  prims[c.num] = new CapaPrim(c); serie.attachPrimitive(prims[c.num]);
+});
+function alCambiarCapa(num, visible){
+  var p = prims[num]; if (!p) return;
+  p.visible = visible; if (p.req) p.req();
+  if (num === "20") Object.keys(prims).forEach(function(n){ if (prims[n].req) prims[n].req(); });
+}
+
+// ---- Tooltip: pos. %, prof. % y el # de cada elemento viven aquí ----
+var tip = document.getElementById("tip"), cont = document.getElementById("grafico");
+function distSeg(px, py, ax, ay, bx, by){
+  var dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, t = l2 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0;
+  t = Math.max(0, Math.min(1, t)); var cx = ax + t * dx, cy = ay + t * dy;
+  return Math.hypot(px - cx, py - cy);
+}
+function buscar(mx, my){
+  var W = cont.clientWidth - precio.width(), mejor = null, sp = tiempo.options().barSpacing;
+  Object.keys(prims).forEach(function(num){
+    var p = prims[num]; if (!p.visible) return;
+    p.capa.items.forEach(function(it){
+      if (!it.tip) return;
+      var prio, area = 0;
+      if (it.k === "m"){
+        if (it.min_sp > sp) return;
+        var x = xi(it.i), y = yp(it.y); if (x === null || y === null) return;
+        if (Math.hypot(mx - x, my - (y + (it.dy || 0))) > it.tam + 4) return; prio = 0;
+      } else if (it.k === "l"){
+        var a = xi(it.i0), b = it.i1 === null ? W : xi(it.i1), y0 = yp(it.y0), y1 = yp(it.y1);
+        if (a === null || b === null || y0 === null || y1 === null) return;
+        if (distSeg(mx, my, a, y0, b, y1) > 4) return; prio = 1;
+      } else if (it.k === "r"){
+        var x0 = xi(it.i0), x1 = it.i1 === null ? W : xi(it.i1), ya = yp(it.y1), yb = yp(it.y0);
+        if (x0 === null || x1 === null || ya === null || yb === null) return;
+        if (mx < x0 || mx > x1 || my < ya || my > yb) return; prio = 2; area = (x1 - x0) * (yb - ya);
+      } else return;
+      if (!mejor || prio < mejor.prio || (prio === mejor.prio && area < mejor.area)) mejor = {prio: prio, area: area, tip: it.tip};
+    });
+  });
+  return mejor;
+}
+cont.addEventListener("mousemove", function(e){
+  if (e.buttons) { tip.style.display = "none"; return; }
+  var r = cont.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, h = buscar(mx, my);
+  if (!h){ tip.style.display = "none"; return; }
+  tip.innerHTML = h.tip; tip.style.display = "block";
+  var tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = Math.max(4, Math.min(mx + 14, cont.clientWidth - tw - 4)) + "px";
+  tip.style.top = Math.max(4, Math.min(my + 14, cont.clientHeight - th - 4)) + "px";
+});
+cont.addEventListener("mouseleave", function(){ tip.style.display = "none"; });
+
+// ---------------------------------------------------------------------------------------------
+// Vista y barra
+// ---------------------------------------------------------------------------------------------
 function margenDerecha(n){ return Math.max(14, Math.round((n || DATOS.velas_iniciales) * 0.07)); }
 function rangoPrecio(i0, i1){
   i0 = Math.max(0, Math.floor(i0)); i1 = Math.min(N - 1, Math.ceil(i1));
@@ -716,7 +1290,6 @@ function ultimas(n){
   else { var y = rangoPrecio(desde, N - 1); if (y) precio.setVisibleRange(y); }
 }
 function reiniciar(){ ultimas(DATOS.velas_iniciales); }
-
 document.querySelectorAll("button[data-n]").forEach(function(b){
   b.addEventListener("click", function(){ ultimas(Number(b.dataset.n)); });
 });
@@ -725,43 +1298,61 @@ document.getElementById("reiniciar").addEventListener("click", reiniciar);
 casilla.addEventListener("change", function(){
   if (casilla.checked) precio.setAutoScale(true); else ajustarPrecio();
 });
-// Arrastrar o hacer doble clic en el eje de precio cambia el autoescalado: la casilla lo refleja
 function sincronizarCasilla(){ casilla.checked = !!precio.options().autoScale; }
 ["mouseup", "touchend", "dblclick", "wheel"].forEach(function(e){
-  document.getElementById("grafico").addEventListener(e, function(){ setTimeout(sincronizarCasilla, 0); });
+  cont.addEventListener(e, function(){ setTimeout(sincronizarCasilla, 0); });
 });
 
-// ---- Panel de capas (plegable; plegado por defecto en ventanas < 900 px) ----
-var panel = document.getElementById("capas"), btnCapas = document.getElementById("btn-capas");
-var filas = {};
-function alCambiarCapa(nombre, visible){ /* Fase B: mostrar u ocultar el dibujo de la capa */ }
+// ---------------------------------------------------------------------------------------------
+// Panel de capas: ordenado por # y agrupado; plegado por defecto en ventanas < 900 px
+// ---------------------------------------------------------------------------------------------
+var panel = document.getElementById("capas"), btnCapas = document.getElementById("btn-capas"), filas = {};
 function pintarCapas(){
-  DATOS.capas.forEach(function(c){ filas[c.nombre].querySelector("input").checked = estadoCapas[c.nombre]; });
+  DATOS.capas.forEach(function(c){ filas[c.num].querySelector("input").checked = !c.pendiente && estadoCapas[c.num]; });
 }
-function fijarCapa(nombre, visible){
-  if (estadoCapas[nombre] === visible) return;
-  estadoCapas[nombre] = visible; alCambiarCapa(nombre, visible);
+function fijarCapa(num, visible){
+  if (porNum[num].pendiente || estadoCapas[num] === visible) return;
+  estadoCapas[num] = visible; alCambiarCapa(num, visible);
 }
-DATOS.capas.forEach(function(c){
-  var f = document.createElement("label"); f.className = "capa";
-  f.innerHTML = '<input type="checkbox"><span class="tira" style="background:' + c.color + '"></span><span></span>';
-  f.querySelector("span:last-child").textContent = c.nombre + " (" + c.cuantos + ")";
-  f.querySelector("input").addEventListener("change", function(e){ fijarCapa(c.nombre, e.target.checked); });
-  f.addEventListener("dblclick", function(e){                 // doble clic = aislar; otra vez = estado por defecto
-    e.preventDefault();
-    var solo = DATOS.capas.every(function(o){ return estadoCapas[o.nombre] === (o.nombre === c.nombre); });
-    DATOS.capas.forEach(function(o){ fijarCapa(o.nombre, solo ? o.por_defecto : o.nombre === c.nombre); });
-    pintarCapas();
+function aplicarTodas(f){ DATOS.capas.forEach(function(c){ fijarCapa(c.num, f(c)); }); pintarCapas(); }
+var botones = document.createElement("div"); botones.className = "botones";
+[["Todas", function(){ return true; }], ["Ninguna", function(){ return false; }],
+ ["Por defecto", function(c){ return c.por_defecto; }]].forEach(function(par){
+  var b = document.createElement("button"); b.textContent = par[0];
+  b.addEventListener("click", function(){ aplicarTodas(par[1]); }); botones.appendChild(b);
+});
+panel.appendChild(botones);
+DATOS.grupos.forEach(function(g){
+  var capas = DATOS.capas.filter(function(c){ return c.grupo === g; });
+  if (!capas.length) return;
+  var h = document.createElement("h4"); h.textContent = g; panel.appendChild(h);
+  capas.forEach(function(c){
+    var f = document.createElement("label"); f.className = "capa" + (c.pendiente ? " pendiente" : "");
+    f.innerHTML = '<input type="checkbox"><span class="tira" style="background:' + c.color + '"></span><span></span>';
+    var inp = f.querySelector("input"); inp.disabled = c.pendiente;
+    f.querySelector("span:last-child").textContent = "#" + c.num + " · " + c.nombre +
+      (c.pendiente ? " — pendiente" : " (" + c.cuantos + ")");
+    inp.addEventListener("change", function(e){ fijarCapa(c.num, e.target.checked); });
+    f.addEventListener("dblclick", function(e){               // doble clic = aislar; otra vez = estado por defecto
+      e.preventDefault(); if (c.pendiente) return;
+      var solo = DATOS.capas.every(function(o){ return estadoCapas[o.num] === (o.num === c.num); });
+      aplicarTodas(function(o){ return solo ? o.por_defecto : o.num === c.num; });
+    });
+    filas[c.num] = f; panel.appendChild(f);
   });
-  filas[c.nombre] = f; panel.appendChild(f);
 });
 var ayuda = document.createElement("div"); ayuda.className = "ayuda";
-ayuda.textContent = "Doble clic en una capa = aislarla (otra vez, estado por defecto)."; panel.appendChild(ayuda);
-var reglas = document.createElement("div"); reglas.className = "reglas"; reglas.innerHTML = DATOS.reglas; panel.appendChild(reglas);
+ayuda.textContent = "Doble clic en una capa = aislarla (otra vez, estado por defecto). El # es la fila de la hoja de comparativa.";
+panel.appendChild(ayuda);
+var det = document.createElement("details"); det.innerHTML = "<summary>Leyenda R1–R4</summary><div></div>";
+det.querySelector("div").innerHTML = DATOS.reglas; panel.appendChild(det);
 pintarCapas();
-function alternarPanel(abrir){
-  panel.classList.toggle("abierto", abrir); btnCapas.classList.toggle("act", abrir);
+var hashCapas = location.hash.match(/capas=([^&]*)/);        // #capas=todas | #capas=12,13,16: estado inicial (pruebas)
+if (hashCapas){
+  var pedidas = decodeURIComponent(hashCapas[1]).split(",");
+  aplicarTodas(function(c){ return pedidas[0] === "todas" || pedidas.indexOf(c.num) >= 0; });
 }
+function alternarPanel(abrir){ panel.classList.toggle("abierto", abrir); btnCapas.classList.toggle("act", abrir); }
 btnCapas.addEventListener("click", function(){ alternarPanel(!panel.classList.contains("abierto")); });
 alternarPanel(window.innerWidth >= 900);
 
