@@ -650,9 +650,9 @@ class Primitivas:
                            "pos": pos, "tam": round(tam * self.escala, 1), "min_sp": min_sp, "txt_sin": txt_sin, "sw": sw, "anclar": anclar, "dy": dy,
                            "choque": choque, "orden": orden})
 
-    def marcador(self, i, y, forma, color, tam=7, txt=None, pos="t", tip=None, min_sp=0, dy=0, borde=None):
+    def marcador(self, i, y, forma, color, tam=7, txt=None, pos="t", tip=None, min_sp=0, dy=0, borde=None, dx=0):
         self.items.append({"k": "m", "i": int(i), "y": float(y), "forma": forma, "color": color, "tam": round(tam * self.escala, 1),
-                           "txt": txt, "pos": pos, "tip": tip, "min_sp": min_sp, "dy": dy, "borde": borde})
+                           "txt": txt, "pos": pos, "tip": tip, "min_sp": min_sp, "dy": dy, "dx": dx, "borde": borde})
 
     def serie(self, i0, ys, color, ancho=1.0):
         self.items.append({"k": "s", "i0": int(i0), "ys": [None if y is None else float(y) for y in ys],
@@ -683,23 +683,24 @@ def _capa_ob(tipo):
                    relleno=f"rgba({rgb},{0.38 if z['estado'] == 'fresca' else 0.12})",
                    linea=f"rgba({rgb},0.95)", ancho=1.5, dash=None if tipo == "Extremo" else [2, 3],
                    tip=p.tip(f"{etiqueta(n, z)}<br>{detalle(z)}"), flecha=_flecha_txt(v, z, str(n)))
-            p.texto(z["idx_ob"], z["alto"], etiqueta(n, z), "#ffffff", "tr", 11,
-                    txt_sin=etiqueta(n, z, puntaje=False), sw="20", anclar=True)
+            # la etiqueta del gráfico solo lleva «N · EXT» / «N · DEC»; el resto vive en el tooltip y en las capas
+            # #20 (X/4), #21 (DIV) y #21b (RSI)
+            p.texto(z["idx_ob"], z["alto"], f"{n} · {'EXT' if tipo == 'Extremo' else 'DEC'}", "#ffffff", "tr", 11,
+                    anclar=True)
         return len(zonas)
     return dibujar
 
 
-def capa_puntaje(v, p):
-    return len(v.vivas)               # sin dibujo propio: el interruptor quita «X/4» de las etiquetas de zona
-
-
-def _capa_marca_zona(campo, texto, forma, color):
+def _capa_marca_zona(campo, texto, forma, color, dx=0, rotulo=None):
+    """Marcador aparte sobre la vela del OB de cada zona viva que tiene la marca (campo = None: todas)."""
     def dibujar(v, p):
-        zonas = [(n, z) for n, z in v.vivas if z[campo]]
+        zonas = [(n, z) for n, z in v.vivas if campo is None or z[campo]]
         for n, z in zonas:
             arriba = z["dir"] == "VENTA"
-            p.marcador(z["idx_ob"], z["alto"] if arriba else z["bajo"], forma, color, 6, texto,
-                       "t" if arriba else "b", p.tip(f"{texto} en la zona {n} ({z['tipo']})"), dy=-7 if arriba else 7)
+            etiqueta_marca = rotulo(z) if rotulo else texto
+            p.marcador(z["idx_ob"], z["alto"] if arriba else z["bajo"], forma, color, 6, etiqueta_marca,
+                       "t" if arriba else "b", p.tip(f"{etiqueta_marca} en la zona {n} ({z['tipo']})"),
+                       dy=-7 if arriba else 7, dx=dx)
         return len(zonas)
     return dibujar
 
@@ -817,37 +818,28 @@ def _caja_tr_lw(v, p, tr, color, ancho, dash, medio):
 
 
 def capa_tr_trabajo_lw(v, p):
+    """#9: TR de trabajo + 50 %, el TR en formación (línea fina, «en formación») y el tinte muy suave de las dos
+    mitades del TR de trabajo vigente (verde-azulado bajo el 50 %, rojo sobre él; va detrás de las velas)."""
     cerrados = [t for t in v.m15["trs"] if t["estado"] == "establecido"]
     for t in cerrados:
         _caja_tr_lw(v, p, t, "255,213,79", 1, None, True)
     tr = v.m15["tr_trabajo"]
     if tr is not None:
+        medio = (tr["alto"] + tr["bajo"]) / 2
+        p.rect(tr["idx_ancla"], None, tr["bajo"], medio, relleno="rgba(38,166,154,0.05)",
+               tip=p.tip(f"Descuento (bajo el 50 %) · {tr['bajo']:.1f}–{medio:.1f}"))
+        p.rect(tr["idx_ancla"], None, medio, tr["alto"], relleno="rgba(239,83,80,0.05)",
+               tip=p.tip(f"Premium (sobre el 50 %) · {medio:.1f}–{tr['alto']:.1f}"))
         fin, sentido = _caja_tr_lw(v, p, tr, "255,213,79", 1.5, None, True)
-        p.texto(fin, (tr["alto"] + tr["bajo"]) / 2, f"TR de trabajo {sentido} · 50%", "#ffd54f", "tl", 11)
-    return len(cerrados) + (tr is not None)
-
-
-def capa_tr_formacion_lw(v, p):
-    cerrados = [t for t in v.m15["trs"] if t["estado"] != "establecido"]
-    for t in cerrados:
+        p.texto(fin, medio, f"TR de trabajo {sentido} · 50%", "#ffd54f", "tl", 11)
+    sin_establecer = [t for t in v.m15["trs"] if t["estado"] != "establecido"]
+    for t in sin_establecer:
         _caja_tr_lw(v, p, t, "188,170,164", 0.8, [2, 3], False)
-    tr = v.m15["tr_formacion"]
-    if tr is not None:
-        fin, sentido = _caja_tr_lw(v, p, tr, "188,170,164", 0.8, [2, 3], False)
-        p.texto(fin, tr["bajo"], f"TR {sentido} en formación", "#bcaaa4", "bl", 9)
-    return len(cerrados) + (tr is not None)
-
-
-def capa_premium_descuento(v, p):
-    tr = v.m15["tr_trabajo"]
-    if tr is None:
-        return 0
-    medio = (tr["alto"] + tr["bajo"]) / 2
-    p.rect(tr["idx_ancla"], None, tr["bajo"], medio, relleno="rgba(38,166,154,0.10)",
-           tip=p.tip(f"Descuento (bajo el 50 %) · {tr['bajo']:.1f}–{medio:.1f}"))
-    p.rect(tr["idx_ancla"], None, medio, tr["alto"], relleno="rgba(239,83,80,0.10)",
-           tip=p.tip(f"Premium (sobre el 50 %) · {medio:.1f}–{tr['alto']:.1f}"))
-    return 1
+    formacion = v.m15["tr_formacion"]
+    if formacion is not None:
+        fin, sentido = _caja_tr_lw(v, p, formacion, "188,170,164", 0.8, [2, 3], False)
+        p.texto(fin, formacion["bajo"], f"TR {sentido} en formación", "#bcaaa4", "bl", 9)
+    return len(cerrados) + (tr is not None) + len(sin_establecer) + (formacion is not None)
 
 
 def capa_fvg_lw(v, p):
@@ -1011,8 +1003,6 @@ REGISTRO_LW = (
     CapaLW("7", "LG barrido de liquidez", "Base", False, "#e0e0e0", capa_lg),
     CapaLW("8", "CDC", "Base", True, "#ff9800", _capa_evento("CDC", "#ff9800", "CDC")),
     CapaLW("9", "TR de trabajo + 50%", "Base", True, "#ffd54f", capa_tr_trabajo_lw),
-    CapaLW("9b", "TR en formación", "Base", False, "#bcaaa4", capa_tr_formacion_lw),
-    CapaLW("10", "Premium / Descuento", "Base", False, "#26a69a", capa_premium_descuento),
     CapaLW("12", "OB Extremo", "Zonas", True, "#26a69a", _capa_ob("Extremo")),
     CapaLW("13", "OB Decisional", "Zonas", True, "#80cbc4", _capa_ob("Decisional")),
     CapaLW("14", "FVG", "Zonas", False, "#4fc3f7", capa_fvg_lw, "fvg", solo_m15=True),
@@ -1020,10 +1010,11 @@ REGISTRO_LW = (
     CapaLW("17", "R2 rompió con cuerpo", "Reglas", True, "#eeeeee", _capa_regla("R2")),
     CapaLW("18", "R3 retroceso interno", "Reglas", True, "#eeeeee", _capa_regla("R3")),
     CapaLW("19", "R4 sin mitigar", "Reglas", True, "#eeeeee", _capa_regla("R4")),
-    CapaLW("20", "Puntaje X/4", "Zonas", True, "#ffffff", capa_puntaje),
-    CapaLW("21", "Divergencia RSI", "Zonas", False, "#ce93d8", _capa_marca_zona("div_rsi", "DIV", "diamante", "#ce93d8")),
+    CapaLW("20", "Puntaje X/4", "Zonas", False, "#ffffff",
+           _capa_marca_zona(None, "X/4", "cuadrado", "#ffffff", dx=-16, rotulo=lambda z: f"{z['puntaje']}/4")),
+    CapaLW("21", "Divergencia RSI", "Zonas", False, "#ce93d8", _capa_marca_zona("div_rsi", "DIV", "diamante", "#ce93d8", dx=0)),
     CapaLW("21b", "RSI sobrecompra/sobreventa", "Zonas", False, "#ffb74d",
-           _capa_marca_zona("rsi_extremo", "RSI", "circulo", "#ffb74d")),
+           _capa_marca_zona("rsi_extremo", "RSI", "circulo", "#ffb74d", dx=16)),
     CapaLW("23", "Estado: zonas mitigadas", "Vida", False, "#80cbc4", capa_mitigadas_lw),
     CapaLW("27", "Zonas H1", "Contexto", False, "#42a5f5", _capa_zonas_tf_lw("H1"), solo_vista_m15=True),
     CapaLW("27b", "Zonas H4", "Contexto", False, "#ab47bc", _capa_zonas_tf_lw("H4"), solo_vista_m15=True),
@@ -1293,6 +1284,7 @@ CapaPrim.prototype.pintar = function(ctx, W, H, pasada){
     } else if (k === "m" && pasada === 1){
       if (it.min_sp > sp) return;
       var mx = xi(it.i), my = yp(it.y);
+      if (mx !== null) mx += it.dx || 0;
       if (mx === null || my === null || mx < -20 || mx > W + 20 || my < -20 || my > H + 20) return;
       my += it.dy || 0;
       forma(ctx, it.forma, mx, my, it.tam, it.color, it.borde);
@@ -1305,7 +1297,6 @@ var prims = {};
 function alCambiarCapa(num, visible){
   var p = prims[num]; if (!p) return;
   p.visible = visible; if (p.req) p.req();
-  if (num === "20") Object.keys(prims).forEach(function(n){ if (prims[n].req) prims[n].req(); });
   actualizarNotasZoom();
 }
 
@@ -1326,6 +1317,7 @@ function buscar(mx, my){
       if (it.k === "m"){
         if (it.min_sp > sp) return;
         var x = xi(it.i), y = yp(it.y); if (x === null || y === null) return;
+        x += it.dx || 0;
         if (Math.hypot(mx - x, my - (y + (it.dy || 0))) > it.tam + 4) return; prio = 0;
       } else if (it.k === "l"){
         var a = xi(it.i0), b = it.i1 === null ? W : xi(it.i1), y0 = yp(it.y0), y1 = yp(it.y1);

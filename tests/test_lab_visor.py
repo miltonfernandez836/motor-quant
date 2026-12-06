@@ -1,9 +1,11 @@
 """Tests del visor del laboratorio (sección 5 de la especificación; sin red ni kaleido)."""
 import copy
 import os
+import re
 import sys
 
 import pandas as pd
+
 import pytest
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -313,9 +315,9 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
     assert [max(c.x) for c in cajas] == [m15["index"][t["idx_fin"]].strftime(visor.FMT) for t in cerrados]
 
 
-POR_DEFECTO_LW = {"8", "9", "12", "13", "16", "17", "18", "19", "20"}
+POR_DEFECTO_LW = {"8", "9", "12", "13", "16", "17", "18", "19"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
-NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "9b", "10", "12", "13", "14", "16", "17", "18", "19", "20",
+NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "16", "17", "18", "19", "20",
               "21", "21b", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
 
@@ -355,7 +357,7 @@ def test_las_pendientes_salen_deshabilitadas_y_sin_primitivas(datos):
 
 def test_el_json_trae_primitivas_por_capa_y_cada_tooltip_lleva_su_numero(datos):
     for c in datos["capas"]:
-        if c["pendiente"] or c["num"] == "20":                    # #20 solo conmuta «X/4» de las etiquetas
+        if c["pendiente"]:
             continue
         if c["cuantos"]:
             assert c["items"], c["nombre"]
@@ -363,8 +365,10 @@ def test_el_json_trae_primitivas_por_capa_y_cada_tooltip_lleva_su_numero(datos):
             assert it["k"] in ("r", "l", "t", "m", "s")
             if it.get("tip"):
                 assert it["tip"].startswith(f"#{c['num']} · "), (c["num"], it["tip"])
-    assert _capa_lw(datos, "20")["items"] == [] and _capa_lw(datos, "20")["cuantos"] == len(
-        _capa_lw(datos, "12")["items"]) // 2 + len(_capa_lw(datos, "13")["items"]) // 2
+    assert {"9b", "10"}.isdisjoint(c["num"] for c in datos["capas"])               # fundidas en #9
+    vivas = _capa_lw(datos, "12")["cuantos"] + _capa_lw(datos, "13")["cuantos"]
+    assert _capa_lw(datos, "20")["cuantos"] == vivas and not _capa_lw(datos, "20")["por_defecto"]
+    assert all(not _capa_lw(datos, n)["por_defecto"] for n in ("20", "21", "21b"))
 
 
 def test_zona_con_relleno_por_estado_etiqueta_tooltip_con_pos_y_flecha(mundo, datos):
@@ -379,8 +383,14 @@ def test_zona_con_relleno_por_estado_etiqueta_tooltip_con_pos_y_flecha(mundo, da
         fresca = "fresca" in it["tip"]
         assert it["relleno"].endswith(("0.38)" if fresca else "0.12)"))
     etiquetas = [it for num in ("12", "13") for it in _capa_lw(datos, num)["items"] if it["k"] == "t"]
-    assert all(it["sw"] == "20" and "/4" in it["txt"] and "/4" not in it["txt_sin"] for it in etiquetas)
-    assert any(" · EXT " in it["txt"] and " · fresca" in it["txt"] for it in etiquetas)
+    assert len(etiquetas) == len(vivas)
+    for it in etiquetas:                          # la etiqueta del gráfico: solo «N · EXT» / «N · DEC»
+        assert re.fullmatch(r"\d+ · (EXT|DEC)", it["txt"]), it["txt"]
+        assert it["txt_sin"] is None and it["sw"] is None
+    assert any(it["txt"].endswith("EXT") for it in etiquetas)
+    for it in cajas:                              # el resto de los datos va en el tooltip
+        assert re.search(r"\d/4", it["tip"]) and any(e in it["tip"] for e in ("fresca", "tocada"))
+    assert any("FVG" in it["tip"] or "DIV" in it["tip"] or "RSI" in it["tip"] for it in cajas)
     extremos = [it for it in _capa_lw(datos, "12")["items"] if it["k"] == "r"]
     assert all(it["dash"] is None for it in extremos)
     assert all(it["dash"] for it in _capa_lw(datos, "13")["items"] if it["k"] == "r")
@@ -399,13 +409,41 @@ def test_las_pastillas_de_cada_regla_estan_en_su_vela_exacta(mundo, datos):
     assert any(it["k"] == "l" for it in _capa_lw(datos, "16")["items"])      # línea del pivote barrido
 
 
-def test_mitigada_termina_en_su_vela_y_tr_en_formacion_es_otra_capa(mundo, datos):
+def test_las_capas_20_21_y_21b_dibujan_marcadores_aparte_y_no_tocan_la_etiqueta(mundo, datos):
+    vivas = visor.numerar(mundo[1], float(mundo[0]["M15"]["close"].iloc[-1]))[0]
+    puntaje = _capa_lw(datos, "20")["items"]
+    assert len(puntaje) == len(vivas) and all(it["k"] == "m" and re.fullmatch(r"\d/4", it["txt"]) for it in puntaje)
+    assert sorted(it["txt"] for it in puntaje) == sorted(f"{z['puntaje']}/4" for _, z in vivas)
+    for num, campo, texto in (("21", "div_rsi", "DIV"), ("21b", "rsi_extremo", "RSI")):
+        marcas = _capa_lw(datos, num)["items"]
+        assert len(marcas) == sum(bool(z[campo]) for n, z in vivas) and all(it["txt"] == texto for it in marcas)
+    assert len({_capa_lw(datos, n)["items"][0]["dx"] for n in ("20", "21", "21b") if _capa_lw(datos, n)["items"]}) > 1
+
+
+def test_el_tr_en_formacion_y_el_tinte_premium_descuento_van_dentro_de_la_capa_9(mundo, datos):
+    res = mundo[1]["M15"]
+    items = _capa_lw(datos, "9")["items"]
+    textos = [it.get("txt") or "" for it in items if it["k"] == "t"]
+    assert any("TR de trabajo" in x for x in textos)
+    if res["tr_formacion"] is not None:
+        assert any("en formación" in x for x in textos)
+    tintes = [it for it in items if it["k"] == "r" and it["relleno"] and it["linea"] is None]
+    if res["tr_trabajo"] is not None:
+        assert len(tintes) == 2
+        assert {it["relleno"] for it in tintes} == {"rgba(38,166,154,0.05)", "rgba(239,83,80,0.05)"}
+        medio = (res["tr_trabajo"]["alto"] + res["tr_trabajo"]["bajo"]) / 2
+        bajo = next(it for it in tintes if it["relleno"].startswith("rgba(38"))
+        alto = next(it for it in tintes if it["relleno"].startswith("rgba(239"))
+        assert bajo["y1"] == pytest.approx(medio) and alto["y0"] == pytest.approx(medio)
+    assert _capa_lw(datos, "9")["cuantos"] >= len(res["trs"]) + (res["tr"] is not None)
+
+
+def test_mitigada_termina_en_su_vela_y_ya_no_hay_capas_9b_ni_10(mundo, datos):
     res = mundo[1]["M15"]
     mit = [z for z in res["zonas"] if z["estado"] == "mitigada"]
     cajas = _capa_lw(datos, "23")["items"]
     assert len(cajas) == len(mit) and all(it["dash"] and it["relleno"] is None and it["i1"] is not None for it in cajas)
-    assert not any("formación" in str(it.get("txt")) for it in _capa_lw(datos, "9")["items"])
-    for num in ("2", "3", "4", "5", "6", "7", "10"):
+    for num in ("2", "3", "4", "5", "6", "7"):
         assert _capa_lw(datos, num)["cuantos"] > 0 or num in ("5",), num
 
 
