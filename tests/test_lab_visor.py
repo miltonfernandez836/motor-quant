@@ -317,6 +317,7 @@ def test_tr_cerrado_termina_en_su_vela_de_cierre(mundo):
 
 POR_DEFECTO_LW = {"12", "13", "21"}
 FASE3_LW = ("35", "35b", "35c", "35d", "35e", "35f")
+FASE3_HECHAS = {"35f"}        # las que ya calcula el núcleo; el resto sale «pendiente»
 NUMEROS_LW = ("2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "14b",
               "21", "23", "27", "27b", "28", "29", "30", "31", "32") + FASE3_LW
 
@@ -348,7 +349,7 @@ def test_cada_capa_de_la_lista_existe_con_su_numero_y_estado_por_defecto(datos):
 
 def test_las_pendientes_salen_deshabilitadas_y_sin_primitivas(datos):
     pendientes = {c["num"] for c in datos["capas"] if c["pendiente"]}
-    assert pendientes == set(FASE3_LW)
+    assert pendientes == set(FASE3_LW) - FASE3_HECHAS
     for c in datos["capas"]:
         if c["pendiente"]:
             assert c["items"] == [] and c["cuantos"] == 0 and not c["por_defecto"] and c["grupo"] == "Fase 3"
@@ -772,3 +773,17 @@ def test_lineas_de_liquidez_sin_tope_y_terminan_donde_el_precio_las_corta(mundo,
         assert (("barrido" in it["tip"]) if e["barrido"] else ("sin barrer" in it["tip"]))
         assert (it["i1"] is None) == (not e["barrido"])
         assert it["color"] == ("#42a5f5" if e["nombre"].startswith("PD") else "#ffa726")
+
+
+def test_35f_emas_dibuja_series_toques_y_cruces_en_las_tres_temporalidades(mundo, completo):
+    for tf in ("M15", "H1", "H4"):
+        capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["35f"]
+        assert not capa["pendiente"] and not capa["solo_m15"] and not capa["por_defecto"]
+        series = [it for it in capa["items"] if it["k"] == "s"]
+        assert [it["color"] for it in series] == ["#ffee58", "#42a5f5", "#ef5350"]
+        assert all(len(it["ys"]) == len(completo["tfs"][tf]["velas"]) for it in series)
+        marcas = [it for it in capa["items"] if it["k"] == "m"]
+        assert {it["forma"] for it in marcas} <= {"circulo", "diamante", "diamante_v"}
+        assert marcas
+        assert {it["color"] for it in marcas if it["forma"] == "circulo"} <= {"#ffee58", "#42a5f5", "#ef5350"}
+        assert capa["cuantos"] == len(marcas) + 3

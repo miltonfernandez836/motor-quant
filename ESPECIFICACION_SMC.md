@@ -246,6 +246,7 @@ Se empieza con un solo modelo: **ruptura falsa**. Una vela cierra con el cuerpo 
 - EMA 7 **amarilla**, EMA 50 **azul**, EMA 200 **roja**, sobre cierres de M15.
 - **Marca 1 (círculo)**, con el color de la EMA: la vela se acerca o toca una EMA. "Se acerca" = distancia del cierre a la EMA ≤ 0.3 ATR, solo la primera vez tras haber estado lejos (> 0.5 ATR).
 - **Marca 2 (rombo):** cruce o por cruzarse entre cualquier par (7×50, 7×200, 50×200). "Por cruzarse" = distancia entre las dos ≤ 0.2 ATR y acercándose en las últimas 3 velas. Rombo **hueco** = por cruzarse; **lleno** = cruzó.
+- **Implementación:** `smc_nucleo.capa_emas`, en M15, H1 y H4 con su propia temporalidad (EMA exponencial causal; la EMA de periodo p empieza a dar valor en la vela p). Elementos: `{"clase": "serie", "periodo", "serie": [precio|None]}`, `{"clase": "toque", "ema", "idx", "precio"}` y `{"clase": "cruce", "par", "idx", "precio", "lleno"}`. Umbrales en `CONFIG` (`EMAS`, `EMA_CERCA_ATR`, `EMA_LEJOS_ATR`, `EMA_CRUCE_ATR`, `EMA_ACERCA_VELAS`). «Acercándose» = la distancia es menor que hace 3 velas; una sola marca «por cruzarse» por episodio.
 - **[calibrar todos los umbrales]**: los picos de Boom desplazan las EMAs. Las 200 velas de calentamiento caben en la ventana de 52 días.
 
 ---

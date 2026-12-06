@@ -67,6 +67,23 @@ CONFIG = {
         "BOOM1000": {"codigo": "BOOM1000", "nombre": "BOOM 1000",     "png": "reporte_smc_BOOM1000.png", "html": "reporte_smc_BOOM1000.html", "cache": "BOOM1000"},
         "V75":      {"codigo": "R_75",     "nombre": "Volatility 75", "png": "reporte_smc_V75.png",      "html": "reporte_smc_V75.html",      "cache": "V75"},
     },
+    # --- Fase 3 (todo en ATR de la temporalidad; [calibrar] = fácil de cambiar) ---
+    "EMAS": (7, 50, 200),
+    "EMA_CERCA_ATR": 0.3,        # marca 1: el cierre a <= 0.3 ATR de una EMA  [calibrar]
+    "EMA_LEJOS_ATR": 0.5,        # ...solo la primera vez tras haber estado a > 0.5 ATR  [calibrar]
+    "EMA_CRUCE_ATR": 0.2,        # marca 2 «por cruzarse»: distancia <= 0.2 ATR y acercándose  [calibrar]
+    "EMA_ACERCA_VELAS": 3,       # ...respecto a hace 3 velas
+    "WICK_MIN_ATR": 0.5,         # Wick POI: mecha >= 0.5 ATR  [calibrar]
+    "WICK_MIN_RANGO": 0.5,       # ...y >= 50 % del rango de la vela  [calibrar]
+    "FALSA_VELAS": 3,            # ruptura falsa: regreso dentro de las 3 velas siguientes
+    "TL_TOL_ATR": 0.3,           # trendline: el 3er pivote a <= 0.3 ATR de la recta de los 2 primeros  [calibrar]
+    "TL_MEMORIA": {"M15": 672, "H1": 168, "H4": 42},   # 1 semana desde el último evento
+    "TL_POOL": 10,               # pivotes menores recientes del mismo lado que se prueban como 1º y 2º punto
+    "DT_TOL_ATR": 0.2,           # doble techo/suelo: pivotes a <= 0.2 ATR  [calibrar]
+    "DT_SEP_VELAS": 10,          # ...con al menos 10 velas entre ellos
+    "DT_VALLE_ATR": 1.0,         # ...y un valle (pico) de >= 1 ATR entre ambos  [calibrar]
+    "HCH_CABEZA_ATR": 0.5,       # HCH: la cabeza supera a los hombros en >= 0.5 ATR  [calibrar]
+    "HCH_HOMBROS_ATR": 0.3,      # ...y los hombros difieren <= 0.3 ATR (ESPECIFICACION fila 35e)  [calibrar]
     # --- Capas opcionales: solo dibujo (no cambian R1-R4, puntaje, selección de zonas ni el mensaje) ---
     "CAPA_MAX_ELEMENTOS": 4,          # máximo de elementos por capa (los más cercanos al precio)
     "CAPAS": {
@@ -79,7 +96,9 @@ CONFIG = {
         "trendline_liquidez": False,  # Fase 3
         "wick_poi": False,            # Fase 3
         "fvg_breaker": False,         # Fase 3
-        "modelos_trampa": False,      # Fase 3
+        "modelos_trampa": False,      # Fase 3 (#35d ruptura falsa)
+        "emas": False,                # Fase 3 (#35f)
+        "figuras": False,             # Fase 3 (#35e)
     },
 }
 
@@ -903,6 +922,66 @@ def capa_smt(res, precio):
     return out
 
 
+# =====================================================================
+# Fase 3 — cada indicador se calcula en M15, H1 y H4 con SU temporalidad (df y res de esa temporalidad).
+# calcular_capas devuelve {clave: {tf: [elementos]}}. Todo elemento lleva 'conocido_en' (índice de vela de su
+# temporalidad en que se conoce) y, si evoluciona, 'eventos' = [(idx, nombre)]: nada en t usa velas > t.
+# =====================================================================
+FASE3_IMPLEMENTADAS = {"emas"}      # las demás claves se irán añadiendo, una por commit
+FASE3_CLAVES = ("emas", "wick_poi", "fvg_breaker", "modelos_trampa", "trendline_liquidez", "figuras")
+
+
+def capa_emas(df, r, cfg, tf):
+    """#35f. Elementos:
+      {"clase": "serie", "periodo", "serie": [precio | None], "conocido_en": 0}           (una por EMA)
+      {"clase": "toque", "ema": periodo, "idx", "precio": EMA en esa vela, "conocido_en"}   círculo del color de la EMA
+      {"clase": "cruce", "par": (rápida, lenta), "idx", "precio", "lleno": bool, "conocido_en"}  rombo (hueco = por cruzarse)
+    Toque: |cierre − EMA| <= EMA_CERCA_ATR·ATR, solo la primera vez tras haber estado a > EMA_LEJOS_ATR·ATR.
+    Cruce: cambia el signo de (rápida − lenta); por cruzarse: |dif| <= EMA_CRUCE_ATR·ATR y menor que hace
+    EMA_ACERCA_VELAS velas (una sola marca por episodio)."""
+    c = df["close"].to_numpy(float)
+    atr = r["atr"]
+    N = len(c)
+    periodos = cfg["EMAS"]
+    ema = {p: pd.Series(c).ewm(span=p, adjust=False).mean().to_numpy() for p in periodos}
+    out = []
+    for p in periodos:
+        out.append({"clase": "serie", "periodo": p, "conocido_en": 0,
+                    "serie": [None if t < p - 1 else float(ema[p][t]) for t in range(N)]})
+        lejos = False
+        for t in range(p, N):
+            d = abs(c[t] - ema[p][t]) / atr[t] if atr[t] > 0 else 0.0
+            if d > cfg["EMA_LEJOS_ATR"]:
+                lejos = True
+            elif d <= cfg["EMA_CERCA_ATR"] and lejos:
+                out.append({"clase": "toque", "ema": p, "idx": t, "precio": float(ema[p][t]), "conocido_en": t})
+                lejos = False
+    k = cfg["EMA_ACERCA_VELAS"]
+    for a, b in ((periodos[0], periodos[1]), (periodos[0], periodos[2]), (periodos[1], periodos[2])):
+        dif = ema[a] - ema[b]
+        cerca = False
+        for t in range(max(b, k) + 1, N):
+            if dif[t] * dif[t - 1] < 0:
+                out.append({"clase": "cruce", "par": (a, b), "idx": t, "precio": float((ema[a][t] + ema[b][t]) / 2),
+                            "lleno": True, "conocido_en": t})
+                cerca = False
+            elif abs(dif[t]) <= cfg["EMA_CRUCE_ATR"] * atr[t]:
+                if not cerca and abs(dif[t]) < abs(dif[t - k]):
+                    out.append({"clase": "cruce", "par": (a, b), "idx": t,
+                                "precio": float((ema[a][t] + ema[b][t]) / 2), "lleno": False, "conocido_en": t})
+                    cerca = True
+            else:
+                cerca = False
+    return out
+
+
+def _fase3(clave, res, dfs, cfg):
+    fn = {"emas": capa_emas, "wick_poi": globals().get("capa_wick_poi"),
+          "fvg_breaker": globals().get("capa_fvg_breaker"), "modelos_trampa": globals().get("capa_ruptura_falsa"),
+          "trendline_liquidez": globals().get("capa_trendline"), "figuras": globals().get("capa_figuras")}[clave]
+    return {tf: fn(dfs[tf], res[tf], cfg, tf) for tf in ("M15", "H1", "H4") if tf in res and tf in dfs}
+
+
 def calcular_capas(res, dfs, activas, cfg=None):
     """Elementos de las capas de la Fase 2 pedidas en 'activas' (set de claves de CONFIG["CAPAS"])."""
     cfg = {**CONFIG, **(cfg or {})}
@@ -921,6 +1000,9 @@ def calcular_capas(res, dfs, activas, cfg=None):
         capas["inducement"] = capa_inducement(res, df15)
     if "smt" in activas:
         capas["smt"] = capa_smt(res, precio)
+    for clave in FASE3_CLAVES:
+        if clave in activas and clave in FASE3_IMPLEMENTADAS:
+            capas[clave] = _fase3(clave, res, dfs, cfg)
     return capas
 
 

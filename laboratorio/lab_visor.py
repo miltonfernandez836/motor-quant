@@ -183,6 +183,10 @@ def etiqueta(n, z, puntaje=True):
 # =====================================================================
 class Vista:
     def __init__(self, dfs, res, elementos, n_velas, max_capa, agrupar, tf="M15", tope_estructura=None):
+        # Fase 3: el núcleo las entrega por temporalidad ({tf: [elementos]}); aquí queda solo la de esta vista
+        es_f3 = lambda k, e: k in smc.FASE3_CLAVES and isinstance(e, dict)
+        self.f3 = {k: e.get(tf, []) for k, e in elementos.items() if es_f3(k, e)}
+        elementos = {k: e for k, e in elementos.items() if not es_f3(k, e)}
         self.dfs, self.res, self.elementos, self.max_capa, self.agrupar = dfs, res, elementos, max_capa, agrupar
         self.tope_estructura = tope_estructura   # BOS, LG y CDC (HTML): None = todos; N = los últimos N (--max-capa dado)
         self.tf = tf
@@ -1105,6 +1109,30 @@ def capa_smt_lw(v, p):
     return len(zonas)
 
 
+COLOR_EMA = {7: "#ffee58", 50: "#42a5f5", 200: "#ef5350"}
+
+
+def capa_emas_lw(v, p):
+    """#35f: EMAs 7 (amarilla) / 50 (azul) / 200 (roja) sobre el cierre de la temporalidad; círculo del color de la
+    EMA al acercarse o tocarla (primera vez tras estar lejos) y rombo en cruces (lleno) o por cruzarse (hueco)."""
+    if "emas" not in v.f3:
+        return None
+    marcas = 0
+    for e in v.f3["emas"]:
+        if e["clase"] == "serie":
+            p.serie(0, e["serie"], COLOR_EMA.get(e["periodo"], "#fff59d"), 1.2)
+        elif e["clase"] == "toque":
+            p.marcador(e["idx"], e["precio"], "circulo", COLOR_EMA[e["ema"]], 5, min_sp=MIN_SP["estructura"],
+                       tip=p.tip(f"El cierre toca la EMA {e['ema']} · {e['precio']:.1f}"))
+            marcas += 1
+        else:
+            a, b = e["par"]
+            p.marcador(e["idx"], e["precio"], "diamante" if e["lleno"] else "diamante_v", "#fafafa", 5, min_sp=MIN_SP["estructura"],
+                       tip=p.tip(f"EMA {a} × {b} · {'cruzaron' if e['lleno'] else 'por cruzarse'} · {e['precio']:.1f}"))
+            marcas += 1
+    return marcas + sum(1 for e in v.f3["emas"] if e["clase"] == "serie")
+
+
 def _capa_futura_lw(clave, color):
     """Indicador aún sin implementar: se dibuja cuando calcular_capas devuelva su clave (series 'serie' o
     elementos con 'bajo', 'alto' y 'idx_ini' o 'idx'). Mientras tanto la capa sale en el panel como pendiente."""
@@ -1170,7 +1198,7 @@ REGISTRO_LW = (
     CapaLW("35d", "Ruptura falsa", "Fase 3", False, "#f06292", _capa_futura_lw("modelos_trampa", "#f06292"),
            "modelos_trampa"),
     CapaLW("35e", "Figuras", "Fase 3", False, "#dce775", _capa_futura_lw("figuras", "#dce775"), "figuras"),
-    CapaLW("35f", "EMAs 7 / 50 / 200", "Fase 3", False, "#ffee58", _capa_futura_lw("emas", "#ffee58"), "emas"),
+    CapaLW("35f", "EMAs 7 / 50 / 200", "Fase 3", False, "#ffee58", capa_emas_lw, "emas"),
 )
 
 
@@ -1188,7 +1216,8 @@ def datos_tf(dfs, res, elementos, tf, texto_titulo, max_capa, tope_estructura=No
     (ambas sin primitivas); las zonas H1/H4 (#27, #27b) no salen en H1/H4."""
     df = dfs[tf]
     if tf != "M15":     # FVG por temporalidad: la misma función del núcleo sobre las velas y el ATR de esa temporalidad
-        elementos = {"fvg": smc.capa_fvg(df, res[tf]["atr"], smc.CONFIG["FVG_MIN_ATR"])}
+        elementos = {"fvg": smc.capa_fvg(df, res[tf]["atr"], smc.CONFIG["FVG_MIN_ATR"]),
+                     **{k: e for k, e in elementos.items() if k in smc.FASE3_CLAVES}}
     v = Vista(dfs, res, elementos, len(df), max_capa, 0, tf, tope_estructura)
     capas = []
     for capa in sorted(REGISTRO_LW, key=lambda c: _orden_num(c.num)):
