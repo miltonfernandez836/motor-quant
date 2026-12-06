@@ -47,6 +47,7 @@ CONFIG_VISOR = {
     "VELAS_INICIALES_TF": {"M15": 400, "H1": 300, "H4": 200},   # vista inicial del HTML por temporalidad
     "CDC_ULTIMOS": 4,            # fila 8   (con --max-capa 0 se dibujan todos)
     "STRONG_WEAK_ULTIMOS": 6,    # fila 5   (con --max-capa 0 se dibujan todos)
+    "RESPETO_ATR": 1.0,          # #23: alejamiento (en ATR de la zona) que da por respetada una zona [calibrar]
     "TIMEOUT_PNG_S": 120,
     "DIAS_DESCARGA": 64,         # cuánto se baja como máximo (la ventana de 52 días con margen)
     "VELAS_CACHE": 8000,         # velas que se guardan en la caché propia del visor
@@ -951,40 +952,65 @@ def capa_ob_fvg_lw(v, p):
     return cuantos
 
 
-def capa_resultado_lw(v, p):
-    """#23 · Resultado del OB (Extremo y Decisional, toda la ventana). Respetado = mitigada, o tocada sin cierre más
-    allá del borde lejano: borde punteado verde-azulado y ✓ en la vela del primer toque (la zona termina en su
-    mitigación; una tocada llega al borde derecho). Roto = invalidada: borde punteado rojo y ✗ en la vela del cierre
-    que la rompió, donde termina. Vencida: «sin resolver», borde gris. El resumen «respetados N · rotos M» va al panel."""
-    numero = {id(z): n for n, z in v.vivas + v.terminadas}
-    ultima = len(v.df) - 1
-    respetados = rotos = 0
-    for z in v.m15["zonas"]:
-        est = z["estado"]
-        if est not in ("mitigada", "tocada", "invalidada", "vencida"):
-            continue
-        n = numero.get(id(z), "–")
-        fin = None if est == "tocada" else next(i for i, e in z["historial"] if e == est)
-        compra = z["signo"] == 1
-        if est in ("mitigada", "tocada"):
-            color, rgb, veredicto = "#26a69a", "38,166,154", "respetado"
-            respetados += 1
-        elif est == "invalidada":
-            color, rgb, veredicto = "#ef5350", "239,83,80", "roto"
-            rotos += 1
+def resultado_ob(z, alto_v, bajo_v, k=None):
+    """Resultado de una zona con primer toque, independiente de su estado en el núcleo. Desde la vela del primer
+    toque (inclusive), la primera condición que ocurra manda; si una vela cumple las dos, ROTO.
+    Compra: low < bajo → roto; high >= alto + k·ATR de la zona → respetado. Venta: espejo (high > alto → roto;
+    low <= bajo − k·ATR → respetado). Devuelve (veredicto, vela de resolución): "respetado" | "roto" |
+    "sin resolver" (idx None) | None si la zona nunca fue tocada."""
+    t0 = z["primer_toque"]
+    if t0 is None:
+        return None, None
+    k = CONFIG_VISOR["RESPETO_ATR"] if k is None else k
+    umbral = k * z["atr"]
+    for t in range(t0, len(alto_v)):
+        if z["signo"] == 1:
+            roto, respeta = bajo_v[t] < z["bajo"], alto_v[t] >= z["alto"] + umbral
         else:
-            color, rgb, veredicto = "#9e9e9e", "158,158,158", "sin resolver"
-        toque = z["primer_toque"]
-        tip = (f"{'Extremo' if z['tipo'] == 'Extremo' else 'Decisional'} {z['dir']} {z['bajo']:.1f}–{z['alto']:.1f} · "
-               f"{veredicto}<br>estado: {est} · edad: {(ultima if fin is None else fin) - z['idx_ob']} velas"
-               f"<br>primer toque: {'—' if toque is None else f'vela {toque} ({v.hora(toque)})'}"
-               f"<br>fin: {'sigue viva' if fin is None else f'vela {fin} ({v.hora(fin)})'}")
+            roto, respeta = alto_v[t] > z["alto"], bajo_v[t] <= z["bajo"] - umbral
+        if roto:
+            return "roto", t
+        if respeta:
+            return "respetado", t
+    return "sin resolver", None
+
+
+def capa_resultado_lw(v, p):
+    """#23 · Resultado del OB (Extremo y Decisional, toda la ventana), según `resultado_ob`: respetado ✓ (verde-
+    azulado), roto ✗ (rojo), «entró, sin resolver» (gris, sin símbolo). Se dibuja del nacimiento a la vela de
+    resolución (sin resolver: hasta el borde derecho). Las frescas (sin toque) no se clasifican. El ✓/✗ va al
+    centro del recuadro; el resumen del contador va al panel."""
+    numero = {id(z): n for n, z in v.vivas + v.terminadas}
+    h, l = v.df["high"].to_numpy(float), v.df["low"].to_numpy(float)
+    ultima = len(v.df) - 1
+    cuenta = {"respetado": 0, "roto": 0, "sin resolver": 0}
+    for z in v.m15["zonas"]:
+        veredicto, fin = resultado_ob(z, h, l)
+        if veredicto is None or z["estado"] == "en_formacion":
+            continue
+        cuenta[veredicto] += 1
+        n = numero.get(id(z), "–")
+        rgb, color = {"respetado": ("38,166,154", "#26a69a"), "roto": ("239,83,80", "#ef5350"),
+                      "sin resolver": ("158,158,158", "#9e9e9e")}[veredicto]
+        est = z["estado"]
+        nucleo = f"núcleo: {est}"
+        if est in ("mitigada", "invalidada", "vencida"):
+            ie = next(i for i, e in z["historial"] if e == est)
+            nucleo += f" por cierre en vela {ie}" if est == "invalidada" else f" en vela {ie}"
+        texto = {"respetado": "respetado ✓", "roto": "roto ✗", "sin resolver": "entró, sin resolver"}[veredicto]
+        tip = (f"{z['tipo']} {z['dir']} {z['bajo']:.1f}–{z['alto']:.1f} · {texto}"
+               f"<br>primer toque: vela {z['primer_toque']} ({v.hora(z['primer_toque'])})"
+               f"<br>resolución: {'—' if fin is None else f'vela {fin} ({v.hora(fin)})'}"
+               f"<br>edad: {(ultima if fin is None else fin) - z['idx_ob']} velas<br>{nucleo}")
         p.rect(z["idx_ob"], fin, z["bajo"], z["alto"], linea=f"rgba({rgb},0.85)", ancho=0.9, dash=[2, 3],
                tip=p.tip(tip))
-        if veredicto != "sin resolver":      # ✓/✗ grande al centro del recuadro (la vela del toque y la de fin: tooltip)
+        if veredicto != "sin resolver":
             p.centro(z["idx_ob"], fin, (z["bajo"] + z["alto"]) / 2, "✓" if veredicto == "respetado" else "✗", color)
-    p.resumen = f"respetados {respetados} · rotos {rotos}"
-    return respetados + rotos + sum(1 for z in v.m15["zonas"] if z["estado"] == "vencida")
+    total = sum(cuenta.values())
+    pct = 100 * cuenta["respetado"] / total if total else 0
+    p.resumen = (f"respetados {cuenta['respetado']} · rotos {cuenta['roto']} · sin resolver {cuenta['sin resolver']} "
+                 f"({pct:.0f} % respetados)")
+    return total
 
 
 def _capa_zonas_tf_lw(tf):

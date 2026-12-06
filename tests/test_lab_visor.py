@@ -403,38 +403,71 @@ def test_ya_no_hay_capas_de_reglas_ni_leyenda_en_el_visor(mundo, datos, completo
     assert all(k in z for k in ("r1", "r2", "r3", "puntaje") for z in mundo[1]["M15"]["zonas"])   # el núcleo las sigue calculando
 
 
-def test_23_resultado_del_ob_respetado_roto_y_sin_resolver_en_las_tres_temporalidades(mundo, completo):
+def _zona_a_mano(signo, bajo=100.0, alto=102.0, toque=1, atr=2.0):
+    return {"signo": signo, "bajo": bajo, "alto": alto, "primer_toque": toque, "atr": atr}
+
+
+def _ohlc(velas):
+    return [v[0] for v in velas], [v[1] for v in velas]       # (high, low) por vela
+
+
+def test_resultado_ob_clasifica_con_velas_armadas_a_mano():
+    # compra: zona 100–102, ATR 2 → respetado al llegar a high >= 104; roto si low < 100
+    z = _zona_a_mano(1)
+    # (a) entra con mecha (low 101.5) y se aleja a 104.5 → respetado
+    assert visor.resultado_ob(z, *_ohlc([(103, 101), (102.5, 101.5), (104.5, 102)])) == ("respetado", 2)
+    # (b) la mecha rompe el borde lejano (low 99.5) y cierra dentro → roto
+    assert visor.resultado_ob(z, *_ohlc([(103, 101), (102.5, 99.5), (106, 102)])) == ("roto", 1)
+    # (c) se aleja 1 ATR y LUEGO cierra más allá del borde (el núcleo diría invalidada) → respetado
+    assert visor.resultado_ob(z, *_ohlc([(103, 101), (104.2, 102), (103, 97)])) == ("respetado", 1)
+    # (d) la misma vela cumple las dos condiciones → roto
+    assert visor.resultado_ob(z, *_ohlc([(103, 101), (105, 99)])) == ("roto", 1)
+    # nada decide → sin resolver; sin toque → no se clasifica
+    assert visor.resultado_ob(z, *_ohlc([(103, 101), (103, 101.2), (103.5, 101)])) == ("sin resolver", None)
+    assert visor.resultado_ob(_zona_a_mano(1, toque=None), *_ohlc([(103, 101)])) == (None, None)
+    # el umbral sale de CONFIG_VISOR["RESPETO_ATR"] (en ATR de la zona)
+    assert visor.CONFIG_VISOR["RESPETO_ATR"] == 1.0
+    assert visor.resultado_ob(z, *_ohlc([(103, 101), (104.5, 102)]), k=2.0) == ("sin resolver", None)
+    # (e) venta espejo: zona 100–102; roto si high > 102; respetado si low <= 100 − 2 = 98
+    v = _zona_a_mano(-1)
+    assert visor.resultado_ob(v, *_ohlc([(101, 99), (100.5, 97.8)])) == ("respetado", 1)
+    assert visor.resultado_ob(v, *_ohlc([(101, 99), (102.5, 99.5), (101, 97)])) == ("roto", 1)
+    assert visor.resultado_ob(v, *_ohlc([(101, 99), (103.0, 97.0)])) == ("roto", 1)            # ambas → roto
+    assert visor.resultado_ob(v, *_ohlc([(101, 99), (100.9, 97.9), (103, 99)])) == ("respetado", 1)
+
+
+def test_23_resultado_del_ob_en_las_tres_temporalidades(mundo, completo):
     for tf in ("M15", "H1", "H4"):
         capa = {c["num"]: c for c in completo["tfs"][tf]["capas"]}["23"]
+        df = mundo[0][tf]
+        h, l = df["high"].to_numpy(float), df["low"].to_numpy(float)
         zonas = mundo[1][tf]["zonas"]
-        resp = [z for z in zonas if z["estado"] in ("mitigada", "tocada")]
-        rotas = [z for z in zonas if z["estado"] == "invalidada"]
-        venc = [z for z in zonas if z["estado"] == "vencida"]
-        assert capa["resumen"] == f"respetados {len(resp)} · rotos {len(rotas)}", tf
-        assert not capa["por_defecto"] and capa["nombre"] == "Resultado del OB"
+        res = [(z, *visor.resultado_ob(z, h, l)) for z in zonas if z["primer_toque"] is not None
+               and z["estado"] != "en_formacion"]
+        cuenta = {k: sum(1 for _, ver, _ in res if ver == k) for k in ("respetado", "roto", "sin resolver")}
+        total = len(res)
+        pct = 100 * cuenta["respetado"] / total if total else 0
+        assert capa["resumen"] == (f"respetados {cuenta['respetado']} · rotos {cuenta['roto']} · "
+                                   f"sin resolver {cuenta['sin resolver']} ({pct:.0f} % respetados)"), tf
+        assert not capa["por_defecto"] and capa["nombre"] == "Resultado del OB" and capa["cuantos"] == total
         cajas = [it for it in capa["items"] if it["k"] == "r"]
-        assert len(cajas) == len(resp) + len(rotas) + len(venc)
-        assert all(it["dash"] and it["relleno"] is None for it in cajas)
-        for it in cajas:
-            assert all(w in it["tip"] for w in ("estado:", "edad:", "primer toque:", "fin:"))
-        assert not any(it["k"] == "m" for it in capa["items"])             # ya no hay marca pequeña en la vela
         simbolos = [it for it in capa["items"] if it["k"] == "c"]
-        assert len(simbolos) == len(resp) + len(rotas)
-        for z in resp + rotas:             # cada zona con resultado: su símbolo en el centro (x: i0..i1, y: precio medio)
-            fin = None if z["estado"] == "tocada" else next(i for i, e in z["historial"] if e == z["estado"])
-            esperado = "✓" if z["estado"] != "invalidada" else "✗"
-            assert any(it["i0"] == z["idx_ob"] and it["i1"] == fin and it["txt"] == esperado
-                       and it["y"] == pytest.approx((z["bajo"] + z["alto"]) / 2) and it["tam"] == 18
-                       and it["color"] == ("#ef5350" if esperado == "✗" else "#26a69a") for it in simbolos), z["idx_ob"]
-        assert sum("rgba(239,83,80" in it["linea"] for it in cajas) == len(rotas)
-        assert sum("rgba(158,158,158" in it["linea"] for it in cajas) == len(venc)
-        for z in rotas:                    # la zona termina en la vela del cierre que la rompió
-            fin = next(i for i, e in z["historial"] if e == "invalidada")
-            assert any(it["k"] == "r" and it["i1"] == fin and it["i0"] == z["idx_ob"] for it in cajas)
-        for z in resp:
-            if z["estado"] == "mitigada":
-                fin = next(i for i, e in z["historial"] if e == "mitigada")
-                assert any(it["k"] == "r" and it["i1"] == fin and it["i0"] == z["idx_ob"] for it in cajas)
+        assert len(cajas) == total and len(simbolos) == cuenta["respetado"] + cuenta["roto"]
+        assert not any(it["k"] == "m" for it in capa["items"])
+        for z, ver, fin in res:
+            caja = [it for it in cajas if it["i0"] == z["idx_ob"] and it["i1"] == fin
+                    and it["y0"] == pytest.approx(z["bajo"])]
+            assert caja, (tf, z["idx_ob"])
+            borde = {"respetado": "rgba(38,166,154", "roto": "rgba(239,83,80", "sin resolver": "rgba(158,158,158"}[ver]
+            assert caja[0]["linea"].startswith(borde) and caja[0]["dash"]
+            assert all(w in caja[0]["tip"] for w in ("primer toque:", "resolución:", "edad:", "núcleo:"))
+            assert ("entró, sin resolver" in caja[0]["tip"]) == (ver == "sin resolver")
+            if ver != "sin resolver":
+                assert any(it["i0"] == z["idx_ob"] and it["i1"] == fin and it["y"] == pytest.approx(
+                    (z["bajo"] + z["alto"]) / 2) and it["tam"] == 18
+                    and it["txt"] == ("✓" if ver == "respetado" else "✗") for it in simbolos)
+        # las frescas (sin toque) no se clasifican
+        assert total <= sum(1 for z in zonas if z["primer_toque"] is not None)
 
 
 def test_capa_21_trae_el_rsi_en_un_panel_y_la_divergencia_en_precio_y_rsi(mundo, datos):
